@@ -28,6 +28,10 @@ client grok     { model "cursor:grok-4.7-high" privacy public }
 client flash_low  { model "dsh:deepseek-flash"  privacy public effort low }
 client flash_high { model "dsh:deepseek-flash"  privacy public effort high }
 
+client gemini-low { model "agy:gemini-4-hydrogen-low" privacy public }
+client gemini-medium { model "agy:gemini-4-hydrogen-medium" privacy public }
+client gemini-high { model "agy:gemini-4-neon-high" privacy public }
+client gemini-top { model "agy:gemini-4-neon-xhigh" privacy public }
 
 tier low           haiku-max
 tier medium        opus-med
@@ -51,3 +55,8 @@ tier top-cursor    grok
 
 tier low-deepseek  flash_low
 tier high-deepseek flash_high
+
+tier low-gemini    gemini-low
+tier medium-gemini gemini-medium
+tier high-gemini   gemini-high
+tier top-gemini    gemini-top
