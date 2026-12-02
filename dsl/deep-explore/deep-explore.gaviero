@@ -7,8 +7,11 @@
 //   with script gates"); gate_common.py, pass_gate.py and report_gate.py in
 //   this folder are unchanged copies of examples/deep-explore/. Local
 //   changes, to carry over on the next sync:
-//     - ACADEMIC_SERVER defaults to `academic` (the name in this machine's
-//       mcp.extraServers) and TOOLS_DIR to this folder;
+//     - ACADEMIC_SERVER defaults to `academic-mcp` (the name in the shared
+//       settings.json's mcp.extraServers) and TOOLS_DIR to this folder
+//       through $GAVIERO_ROOT (open-problem.gaviero includes this file and
+//       relies on both: an including script cannot override a var, since
+//       the DSL substitutes the first declaration of a duplicated var);
 //     - the scout writes the brief into landscape.json (`brief`);
 //     - deep-explore-report ends with a findings sidecar for academic-mcp:
 //       findings_sidecar.py (chained after report_gate.py) writes
@@ -83,10 +86,10 @@
 //
 // The academic MCP server
 //
-//   Every agent calls the `academic` server (`--var ACADEMIC_SERVER=…` to
-//   rename). It must be listed in `mcp.extraServers` of
+//   Every agent calls the `academic-mcp` server (`--var ACADEMIC_SERVER=…`
+//   to rename). It must be listed in `mcp.extraServers` of
 //   .gaviero/settings.json and allowed by `mcp.permissions`. Claude agents
-//   see its tools as `mcp__academic__<tool>`. The tools used:
+//   see its tools as `mcp__academic-mcp__<tool>`. The tools used:
 //
 //     search_works      OpenAlex + Semantic Scholar + Europe PMC search;
 //                       with `collection`, queues open-access full text
@@ -138,15 +141,16 @@
 //   FALSIFY_TIER   tier for falsification lanes; empty = the
 //                  investigator's own tier
 //   TOOLS_DIR      the folder holding pass_gate.py, report_gate.py and
-//                  findings_sidecar.py; defaults to this folder (absolute,
-//                  so the script runs from any workspace)
+//                  findings_sidecar.py; defaults to this folder through
+//                  `$GAVIERO_ROOT`, which the gate's POSIX shell expands
+//                  (on Windows without one, pass the absolute folder)
 //   PYTHON         a Python 3.10+ interpreter command (python3, py …)
 //
 //   In the TUI, pick `deep-explore` in the SWARM form. From a shell (a
 //   script with two workflows needs --workflow on every run):
 //
-//   gaviero-cli --script C:/Users/natxm/Dropbox/gaviero/.gaviero/dsl/deep-explore/deep-explore.gaviero --workflow deep-explore --prompt "<the research brief>" && gaviero-cli --script C:/Users/natxm/Dropbox/gaviero/.gaviero/dsl/deep-explore/deep-explore.gaviero --workflow deep-explore-report --prompt "<the research brief>"
-//   gaviero-cli --script C:/Users/natxm/Dropbox/gaviero/.gaviero/dsl/deep-explore/deep-explore.gaviero --workflow deep-explore --var OUT_DIR=research/explore-x --tier verifier=medium-codex --prompt "…"
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/deep-explore/deep-explore.gaviero --workflow deep-explore --prompt "<the research brief>" && gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/deep-explore/deep-explore.gaviero --workflow deep-explore-report --prompt "<the research brief>"
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/deep-explore/deep-explore.gaviero --workflow deep-explore --var OUT_DIR=research/explore-x --tier verifier=medium-codex --prompt "…"
 //
 //   `deep-explore-report` on its own rewrites the report of an existing
 //   OUT_DIR and records the findings again: the run key is
@@ -174,9 +178,9 @@
 vars {
     OUT_DIR         "research/explore"
     COLLECTION      ""
-    ACADEMIC_SERVER "academic"
+    ACADEMIC_SERVER "academic-mcp"
     FALSIFY_TIER    ""
-    TOOLS_DIR       "C:/Users/natxm/Dropbox/gaviero/.gaviero/dsl/deep-explore"
+    TOOLS_DIR       "$GAVIERO_ROOT/.gaviero/dsl/deep-explore"
     PYTHON          "python"
 }
 
