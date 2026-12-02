@@ -1,0 +1,949 @@
+// description: Deep search for PRACTICAL solutions — parallel web/GitHub/blog lanes on two model families, a checker and script gates, a final report linking every finding to its facet page and evidence card, then a cross-family jury picks the solution
+//
+// What it does
+//
+//   Two workflows, run one after the other on the same brief and OUT_DIR
+//   (design: research/deep-search-dsl-architectures-2026-11-26.md, "A5"),
+//   and a third that rewrites the final report of an existing OUT_DIR.
+//
+//   Workflow `deep-search` (explore):
+//
+//   0. `frame` pins the problem — the exact error or goal, the versions in
+//      use (from the files the brief names), constraints, the success test —
+//      maps the sources (vendor docs, repos, trackers, packages) and splits
+//      the search into 3-6 facets: directions a solution could come from.
+//
+//   Each pass N of the loop:
+//   1. `planner` picks this pass's lanes — survey every facet on pass 1,
+//      then a portfolio: exploit (close evidence gaps), explore (new facet or
+//      lead), falsify (attack the shortlist leader), alternatives — and
+//      spreads them over the model families of LANE_ROSTER. Writes
+//      lanes-vN.json and journal.md.
+//   2. `for l in json "…lanes-vN.json"` clones `lane` once per lane
+//      (`lane@<id>`), each on the tier the planner gave it. A lane runs a
+//      fixed protocol: vendor docs and changelogs, the project's issue
+//      tracker, code search, optional shallow clones (read only), Q&A and
+//      blogs, papers when relevant, a fit check against the pinned versions,
+//      and one deliberate attempt to break its best candidate. It records
+//      candidates with tiered, fetched, quoted evidence.
+//   3. `checker` re-fetches the evidence, checks version fit, release status
+//      and open contradicting issues, and gives every candidate a verdict.
+//   4. `search_gate.py` (a script, no model) merges every lane and audit into
+//      candidates.json, checks each repository (`gh api`: archived,
+//      pushed_at) and pinned package (OSV advisories), scores the
+//      candidates, writes shortlist.json (on every pass) and metrics-vN.json,
+//      and ends the loop by rule: no lanes, two saturated passes, or every
+//      facet explored with enough verified candidates. Its report reaches the
+//      next pass as GATE_FEEDBACK. It also renders the readable documents
+//      (`digest.py`): candidates.md, one card per candidate in candidates/
+//      and one page per facet in facets/.
+//
+//   After the loop:
+//   5. `report` rebuilds those documents and writes report.md, the run's
+//      entry point: the answer, numbered conclusions with their strength,
+//      what to do, the findings of every facet, the success test, open
+//      questions, rejected candidates and how the search went. Every point
+//      links its facet page and candidate card, where the evidence is, and
+//      the agent runs `digest.py --check`, which lists missing sections,
+//      broken links, unlinked facets and web links the run did not record
+//      or the checker did not support.
+//
+//   Workflow `deep-search-decide`:
+//
+//   Each pass N: `rebuttal` researches the disputes of the previous pass
+//   (none on pass 1); one `juror` per model family scores every shortlisted
+//   candidate on a six-criterion rubric, from the audited files; `tally.py`
+//   (a script) drops a juror's score of a candidate only its own family
+//   found, ranks by Borda points, and decides when a majority ranks the
+//   leader first with a clear margin — otherwise it writes the disputed
+//   criteria for the next pass (at most 3). Then `recommend` writes
+//   recommendation.md, the jury's pick, linking report.md.
+//
+//   Workflow `deep-search-report`:
+//
+//   `report-only` does what `report` does, on an existing OUT_DIR: a run
+//   that stopped before its report (budget, a failed checker), a run made
+//   before the report existed, or after `deep-search-decide`, to fold the
+//   jury's result into report.md.
+//
+// Why this shape
+//
+//   Parallel workers with their own contexts and file outputs are the
+//   best-supported deep-research pattern (Anthropic's multi-agent research
+//   system); a jury of different model families judges closer to humans and
+//   with less self-preference than one judge (PoLL, arXiv 2404.18796); and
+//   agreement cannot tell an obsolete answer from a current one, so staleness,
+//   advisories, version fit and the stop rules are scripts, not models.
+//
+// Models
+//
+//   No provider is named here: agents declare tiers. No agent uses `top`.
+//   Lanes take their tier from LANE_ROSTER (tier=family pairs) and jurors from
+//   the `jurors` param; both default to `high` and `high-deepseek`, which
+//   only the `default` profile in
+//   $GAVIERO_ROOT/.gaviero/dsl/profiles/ defines. With another profile,
+//   override both:
+//     --var LANE_ROSTER=high=claude --param jurors=claude=high,second=medium
+//   Juror ids are model families: tally.py compares them with the family of
+//   the lanes that found each candidate.
+//
+//   What each provider has (probe of 2026-11-26, swarm units): Claude needs
+//   `tools ["WebSearch" "WebFetch" "Bash"]` and cannot read outside its
+//   working folders unless they are in agent.permissions.scratchFolders;
+//   agy (Gemini) has search_web (redirect links, resolved with curl) and no
+//   fetch tool (curl instead); dsh (DeepSeek) has web_search, web_fetch, a
+//   shell, and HTTP MCP servers only. All three ran gh, git clone and the
+//   academic-mcp tools.
+//
+// Parallelism
+//
+//   Document mode with a URL MCP server (academic-mcp) runs one agent at a
+//   time (gaviero-core swarm/pipeline.rs: "document mode with remote MCP:
+//   reducing max_parallel"). The script is written for parallel lanes and
+//   speeds up as soon as that cap is lifted; until then lanes run in turn.
+//
+// GitHub and clones
+//
+//   Lanes use the logged-in `gh`. Every agent shares one quota: search 30 a
+//   minute, code search 10 a minute — prompts cap code searches per lane.
+//   With CLONE=on a lane may shallow-clone up to 3 repositories into
+//   CLONE_DIR (outside Dropbox; it must be inside a scratch folder of
+//   agent.permissions.scratchFolders for Claude to read it), to read code
+//   only: nothing from a clone is ever built, installed or run. Clones are
+//   named <owner>__<repo>@<date> and reused that day; delete old ones by hand.
+//
+// Inputs
+//
+//   The run's prompt is the brief (SWARM form Prompt box, or --prompt); give
+//   both workflows the same brief and the same OUT_DIR. Name files in the
+//   brief (a lockfile, a config, an error log) and `frame` reads them.
+//   OUT_DIR          where every artefact goes (one directory per run)
+//   LANE_ROSTER      tier=family pairs the planner spreads lanes over
+//   ACADEMIC         auto = at most one papers lane per pass when the frame
+//                    finds papers relevant; off = never
+//   ACADEMIC_SERVER  the academic MCP server's name in mcp.extraServers
+//   CLONE            on | off
+//   CLONE_DIR        where clones go; `$HOME` is expanded by the lane's shell
+//   SHORTLIST_SIZE   candidates the jury scores (at most 2 of one kind)
+//   MARGIN           lead in mean rubric total (of 18) the jury needs
+//   TOOLS_DIR        the folder of search_gate.py, digest.py and tally.py;
+//                    `$GAVIERO_ROOT` is expanded by the gate's and the report
+//                    agent's POSIX shell (on Windows without one, pass the
+//                    absolute folder)
+//   PYTHON           a Python 3.10+ command
+//
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/deep-search/deep-search.gaviero --workflow deep-search --var OUT_DIR=research/deep-search/<slug> --prompt "<the brief>"
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/deep-search/deep-search.gaviero --workflow deep-search-decide --var OUT_DIR=research/deep-search/<slug> --prompt "<the brief>"
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/deep-search/deep-search.gaviero --workflow deep-search-report --var OUT_DIR=research/deep-search/<slug> --prompt "<the brief>"
+//
+//   The documents alone, without a model (also for a run made before they
+//   existed): python -B $GAVIERO_ROOT/.gaviero/dsl/deep-search/digest.py <OUT_DIR>
+//
+//   `deep-search-decide` on its own re-runs the jury on an existing OUT_DIR
+//   (another jury: --param jurors=…); delete decision*.json, scores-*,
+//   rebuttal-* and disputes-* first, or pass --fresh, for a clean vote.
+//
+// Artefacts (all under OUT_DIR)
+//
+//   problem.json / problem.md      frame: goal, versions, constraints, facets, sources
+//   lanes-vN.json                  planner: this pass's lanes (the `for` list)
+//   journal.md                     planner: one section per pass
+//   <lane>-lane-vN.json            one per lane: candidates, evidence, dead ends, leads
+//   audit-vN.json                  checker: evidence and candidate verdicts
+//   candidates.json                search gate: every candidate merged, checks, score, status
+//   repos-cache.json, osv-cache.json   search gate: gh and OSV results, reused across passes
+//   shortlist.json                 search gate: what the jury scores (rewritten every pass)
+//   metrics-vN.json                search gate: counts, saturation, stop rule
+//   candidates.md                  search gate (digest.py): every candidate in one table
+//   candidates/<card>.md           search gate (digest.py): one card per candidate (key
+//                                  with / as __) — checks, how to apply, risks, audits,
+//                                  every evidence item with the checker's verdict
+//   facets/<facet>.md              search gate (digest.py): one page per facet — its
+//                                  candidates and lanes, summaries, dead ends, leads
+//   report.md                      report: the final report — summary, conclusions, what
+//                                  to do, findings by facet — linking the pages above
+//   rebuttal-vN.md                 rebuttal: evidence on the previous pass's disputes
+//   scores-<juror>-vN.json         one per juror: rubric scores and rationales
+//   decision-vN.json, decision.json    tally: ranking, votes, dropped self-family scores, status
+//   disputes-v(N+1).json           tally: criteria the jurors split on
+//   recommendation.md              recommend: the jury's pick, how to apply, alternatives, evidence
+
+vars {
+    OUT_DIR         "research/deep-search"
+    LANE_ROSTER     "high=claude,high-deepseek=deepseek"
+    ACADEMIC        "auto"
+    ACADEMIC_SERVER "academic-mcp"
+    CLONE           "on"
+    CLONE_DIR       "$HOME/tmp/gaviero-scratch/deep-search-clones"
+    SHORTLIST_SIZE  "4"
+    MARGIN          "1.5"
+    TOOLS_DIR       "$GAVIERO_ROOT/.gaviero/dsl/deep-search"
+    PYTHON          "python"
+}
+
+// ── Frame ─────────────────────────────────────────────────────────────────────
+
+prompt frame-body #"
+    You frame a deep search for PRACTICAL solutions to a technical problem:
+    libraries, configurations, upstream fixes, patterns and workarounds that
+    someone can apply this week — not a literature review. Every later lane
+    searches where your frame points, so pin the problem precisely.
+
+    The brief:
+    {{PROMPT}}
+
+    Tools (names differ by client; use whichever you have): web search
+    (WebSearch, search_web or web_search), web fetch (WebFetch or web_fetch;
+    without one, `curl -sSL --max-time 30 "<url>" | head -c 200000`), a shell
+    with `gh` (logged in), `git` and `curl`. Budget: about 30 tool calls.
+
+    1. Pin the problem. If the brief names files (a lockfile, a config, an
+       error log, a source file), read them. Record the exact error text or
+       goal, the language, the platform, the versions in use (from lockfiles
+       and manifests, not from memory) and the hard constraints (license, no
+       new services, offline, …). Write the success test: the observable
+       result that means "solved".
+    2. Map the sources with a few quick searches and `gh api` calls, no deep
+       research: the vendor docs, the repositories involved and their issue
+       trackers, the packages (ecosystem, name, version in use).
+    3. Split the search into 3-6 facets: distinct DIRECTIONS a solution could
+       come from — e.g. "a maintained library that does X", "configure the
+       tool already in use", "an upstream fix or an upgrade", "a known
+       workaround", "build it with Y". Give each 2-3 queries in different
+       vocabularies (the vendor's terms, the error text, plain language).
+    4. Decide whether research papers could matter (algorithms, benchmarks,
+       methods): academic_relevant true or false, and why. Practical problems
+       usually do not need them.
+
+    Failures. This run is unattended: never ask a question. A timeout, 403 or
+    429: retry once, then move on and log it. Never invent a version, a URL
+    or a fact; write "unknown" instead.
+
+    Write {{OUT_DIR}}/problem.json:
+    {"brief": "<the brief, verbatim>",
+     "goal": "…", "success_test": "…",
+     "environment": {"language": "…", "platform": "…",
+                     "versions": {"<package or tool>": "<version in use>"},
+                     "constraints": ["…"]},
+     "facets": [{"id": "f1", "label": "…", "direction": "…", "queries": ["…"]}],
+     "sources": {"docs": ["<url>"], "repos": ["<owner>/<repo>"],
+                 "packages": [{"ecosystem": "PyPI|npm|crates.io|Go|Maven|NuGet|RubyGems|Packagist|…",
+                               "name": "…", "version": "…"}]},
+     "academic_relevant": false, "academic_why": "…",
+     "search_log": [{"tool": "…", "args": "…", "result": "…"}]}
+
+    And {{OUT_DIR}}/problem.md: the same as one readable page.
+"#
+
+// ── Planner ───────────────────────────────────────────────────────────────────
+
+prompt plan-body #"
+    You plan pass {{ITER}} of a deep search for practical solutions. You are
+    the only agent that sees the whole run; each lane sees one question.
+
+    The brief:
+    {{PROMPT}}
+
+    Search gate report on the previous pass (empty on pass 1; context, not
+    an error):
+    {{GATE_FEEDBACK}}
+
+    Read {{OUT_DIR}}/problem.json. From pass 2 on also read
+    {{OUT_DIR}}/candidates.json, {{OUT_DIR}}/shortlist.json,
+    {{OUT_DIR}}/metrics-v{{PREV_ITER}}.json, {{OUT_DIR}}/audit-v{{PREV_ITER}}.json,
+    every {{OUT_DIR}}/*-lane-v{{PREV_ITER}}.json and {{OUT_DIR}}/journal.md.
+    You may run up to 10 quick web searches to orient yourself; the lanes do
+    the research.
+
+    Choose this pass's lanes, at most 6:
+    - Pass 1: one `survey` lane per facet of problem.json (merge the smallest
+      facets when there are more than 6).
+    - Later passes, a portfolio rather than a top-k:
+        exploit      close the gaps the gate report lists under "needs
+                     evidence" for the best candidates (T1 evidence, version
+                     fit, release status);
+        explore      a facet not explored yet, or a lead a lane reported;
+        falsify      attack the shortlist leader: known bugs, regressions,
+                     deprecations, "does not work with <version>", open issues;
+        alternatives when the shortlist holds fewer than 3 kinds, search for a
+                     different kind of solution.
+      Never reassign a candidate the gate dropped. Write [] when nothing is
+      worth a lane: the gate then ends the search.
+    - Papers: only when problem.json has academic_relevant true and
+      "{{ACADEMIC}}" is "auto", at most one lane per pass may list `papers`
+      in its sources (the `{{ACADEMIC_SERVER}}` MCP server).
+
+    Providers. Each lane runs on one tier. The allowed tiers and their model
+    families are {{LANE_ROSTER}} (tier=family, comma-separated). Spread lanes
+    over the families — round-robin, every family at least once when there
+    are 3 or more lanes — and give a falsify lane to a family that did NOT
+    find the leader (`families` in shortlist.json). Copy tier and family
+    names exactly: an unknown tier stops the run.
+
+    Write {{OUT_DIR}}/lanes-v{{ITER}}.json: a JSON array, one flat object per
+    lane, EVERY field present on every item ("" when empty) — a missing field
+    stops the run:
+    [{"id": "l<n>-p{{ITER}}", "facet": "<facet id>",
+      "lens": "survey|exploit|explore|falsify|alternatives",
+      "family": "<family from the roster>", "tier": "<its tier from the roster>",
+      "question": "<what this lane must find out, one or two sentences>",
+      "sources": "<comma-separated: docs, github, issues, code, qa, blogs, papers>",
+      "queries": "<2-4 search queries separated by ' | '>",
+      "start_from": "<urls, owner/repo slugs or candidate keys, comma-separated>",
+      "avoid": "<dropped candidates, dead ends and settled points not to redo>",
+      "done_when": "<what a sufficient answer looks like>"}]
+
+    Append a `## Pass {{ITER}}` section to {{OUT_DIR}}/journal.md: what the
+    previous pass changed, why these lanes and families, and what you
+    deliberately left out.
+"#
+
+// ── Lane ──────────────────────────────────────────────────────────────────────
+
+prompt lane-body #"
+    You are lane {{l.index}} of {{l.count}} on pass {{ITER}} of a deep search
+    for PRACTICAL solutions, working from a fresh context. Other lanes cover
+    other questions; stay on yours.
+
+    The brief (context only — your question is below):
+    {{PROMPT}}
+
+    Your lane:
+      question:    {{l.question}}
+      lens:        {{l.lens}}  (survey = map the solutions in this direction;
+                   exploit = close the named evidence gaps; explore = a new
+                   direction; falsify = try hard to break the named candidate;
+                   alternatives = a different kind of solution)
+      facet:       {{l.facet}}
+      sources:     {{l.sources}}
+      queries:     {{l.queries}}
+      start from:  {{l.start_from}}
+      avoid:       {{l.avoid}}
+      done when:   {{l.done_when}}
+      your family: {{l.family}}
+
+    Search gate report on the previous pass (context only):
+    {{GATE_FEEDBACK}}
+
+    Read {{OUT_DIR}}/problem.json first: every candidate must fit the versions,
+    platform and constraints recorded there.
+
+    Tools (names differ by client; use whichever you have):
+      - web search: WebSearch, search_web or web_search. search_web returns
+        vertexaisearch.cloud.google.com/grounding-api-redirect/… links:
+        resolve each before you use it, with
+          curl -sS --max-time 20 -D - "<link>" | grep -i '^location:'
+        and record only the real URL.
+      - web fetch: WebFetch or web_fetch; without one,
+          curl -sSL --max-time 30 "<url>" | head -c 200000
+      - shell: `gh` (logged in), `git`, `curl`.
+      - papers (only if your sources include `papers`): the search_works and
+        resolve_work tools of the `{{ACADEMIC_SERVER}}` MCP server (shown as
+        mcp__{{ACADEMIC_SERVER}}__<tool> or mcp_{{ACADEMIC_SERVER}}_<tool>).
+    GitHub quota is shared by every agent of the run (search 30 a minute,
+    code search 10 a minute): at most 4 `gh search code` calls. On a rate
+    limit (403, 429, "rate limit"), run
+    `gh api rate_limit --jq '.resources.search,.resources.code_search'`,
+    wait for the reset once (at most 60 s), then move on.
+    Skip reddit.com and medium.com: they refuse fetches.
+
+    Protocol (about 40 tool calls; stop when two searches in a row bring
+    nothing new, and write up):
+    1. Vendor first: the docs, changelog and release notes of the projects
+       involved (raw.githubusercontent.com/<o>/<r>/<ref>/<path> for files;
+       `gh api repos/<o>/<r>/releases --jq '.[0:8][] | [.tag_name,.published_at] | @tsv'`).
+    2. The project's own tracker:
+       `gh search issues "<error text or feature>" -R <o>/<r> --include-prs --json title,url,state,closedAt,authorAssociation`;
+       read the threads that matter — maintainer comments, linked PRs,
+       "fixed in".
+    3. Code elsewhere: `gh search code` for real usage; clone when reading
+       the code is the only way to settle a point (see Clones).
+    4. Q&A and blogs: Stack Exchange
+       (https://api.stackexchange.com/2.3/search/advanced?site=stackoverflow&order=desc&sort=votes&q=<terms>),
+       Hacker News (https://hn.algolia.com/api/v1/search?query=<terms>),
+       recent blog posts. Undated or SEO-farm pages are T3 at best.
+    5. Papers, only when your sources include `papers`.
+    6. Fit: for every candidate, the versions it needs against problem.json,
+       whether the fix is in a released version, whether the repository is
+       maintained (`gh api repos/<o>/<r> --jq '[.pushed_at,.archived] | @tsv'`),
+       and open issues against it.
+    7. Falsify: one deliberate search against your best candidate
+       ("<name> not working", "<name> deprecated", "<name> <version>
+       regression", its open issues). Record what you found, including
+       nothing.
+
+    Evidence. Record only pages you read in this run (`fetched: true`); a
+    search snippet is a lead, never evidence.
+      T1  vendor docs, changelog, release notes, a maintainer comment (author
+          association OWNER, MEMBER or COLLABORATOR), a merged PR, the
+          project's own code;
+      T2  an issue thread with a reproduction, an accepted or high-score
+          Stack Exchange answer;
+      T3  a blog post, forum post, tutorial, video or anything else.
+    `quote` is at most 40 words copied verbatim from the page.
+
+    Clones (CLONE is "{{CLONE}}"; when it is "off", never clone — read files
+    through raw.githubusercontent.com and `gh api repos/<o>/<r>/contents/<path>`).
+    At most 3 clones per lane, only when the code answers what docs and
+    issues do not (how a feature really works, whether a fix is in the code,
+    usage in tests and examples):
+      - expand the folder once, `echo "{{CLONE_DIR}}"`, `mkdir -p` it and use
+        the printed absolute path from then on;
+      - skip repositories over 300 MB (`gh api repos/<o>/<r> --jq .size`, KB);
+      - the clone is <folder>/<owner>__<repo>@<today, YYYY-MM-DD>: reuse it if
+        it exists, otherwise
+        `git clone --depth 1 --single-branch --no-tags https://github.com/<o>/<r> "<clone>"`;
+        its sha is `git -C "<clone>" rev-parse HEAD`;
+      - READ ONLY: grep, read files, `git -C "<clone>" log`. Never build,
+        install, test or run anything from a clone, never execute its scripts
+        and never run a package manager in it. Never delete a clone: other
+        lanes reuse it;
+      - cite code as https://github.com/<o>/<r>/blob/<sha>/<path>#L<a>-L<b>
+        (kind "code", tier T1 for the project's own repository).
+
+    Fidelity. If the question as asked cannot be answered, say so and set
+    fidelity to "narrowed" or "substituted" with the reason. Answering a
+    nearby easier question while presenting it as the asked one is what the
+    checker audits for.
+
+    Failures. This run is unattended: never ask a question and never stop
+    without writing your file. A timeout, 403 or 429: retry once, then move
+    on and log it. Never invent a URL, a version, a quote or a number. A lane
+    that writes no file stops the whole step, so ALWAYS write it — with
+    "outcome": "nothing_found" or "blocked" and the reason when you have
+    nothing.
+
+    Write {{OUT_DIR}}/{{l.id}}-lane-v{{ITER}}.json:
+    {"lane": "{{l.id}}", "facet": "{{l.facet}}", "family": "{{l.family}}",
+     "outcome": "found|partial|nothing_found|blocked",
+     "fidelity": "exact|narrowed|substituted", "fidelity_note": "…",
+     "summary": "<2-5 sentences: what you found>",
+     "candidates": [{"key": "<owner/repo in lower case for a library or tool; otherwise a short slug>",
+                     "name": "…",
+                     "kind": "library|config|pattern|upstream_fix|workaround|build|service",
+                     "summary": "…", "how": ["<concrete step>", "…"],
+                     "applies_to": {"versions": "…", "platforms": "…", "notes": "…"},
+                     "repo": "<owner/repo or empty>",
+                     "package": {"ecosystem": "", "name": "", "version": "<the version to use>"},
+                     "evidence": [{"id": "e1", "url": "…", "tier": "T1|T2|T3",
+                                   "kind": "vendor_doc|changelog|release|maintainer_comment|merged_pr|issue|qa_answer|blog|code|paper",
+                                   "fetched": true, "date": "<YYYY-MM-DD or empty>",
+                                   "quote": "<≤40 words, verbatim>",
+                                   "supports": "<what this source shows about the candidate>"}],
+                     "risks": ["…"], "effort": "S|M|L", "confidence": "high|medium|low"}],
+     "dead_ends": [{"what": "…", "why": "…"}],
+     "leads": [{"question": "…", "why": "<evidence hook>"}],
+     "clones": [{"repo": "<owner/repo>", "path": "<absolute path>", "sha": "…"}],
+     "search_log": [{"tool": "…", "args": "<short>", "result": "<count, hit or error>"}]}
+"#
+
+// ── Checker ───────────────────────────────────────────────────────────────────
+
+prompt check-body #"
+    You audit pass {{ITER}} of a deep search for practical solutions. Search
+    agents cite pages that do not say what they claim, recommend fixes that
+    were never released, and miss that a project is dead. Do not trust the
+    lane files: check the sources yourself.
+
+    The brief:
+    {{PROMPT}}
+
+    Search gate report on the previous pass (context only):
+    {{GATE_FEEDBACK}}
+
+    Read {{OUT_DIR}}/problem.json (versions, constraints),
+    {{OUT_DIR}}/lanes-v{{ITER}}.json and every lane file it lists,
+    {{OUT_DIR}}/<id>-lane-v{{ITER}}.json (skip a missing one: the gate
+    reports it). If the list is empty, write the audit with empty lists.
+
+    Tools: web fetch (WebFetch or web_fetch; else
+    `curl -sSL --max-time 30 "<url>" | head -c 200000`), a shell with `gh`
+    and `curl`. Budget: about 60 calls. When there is more evidence than you
+    can check, check for every candidate its strongest T1 or T2 source and
+    every source behind its version or release claim; leave out what you did
+    not check (the gate counts it as unchecked).
+
+    For each candidate:
+    1. Evidence — fetch each URL yourself and label it:
+         supported      the page says what `supports` claims and the quote
+                        is on it (whitespace aside);
+         partial        it says a weaker or narrower version;
+         not_supported  it does not say it, or says the opposite;
+         unreachable    403, 404, timeout or a page with no content (say which).
+       For a code permalink, fetch the raw file at that sha.
+    2. Version fit — what it needs against problem.json environment.versions:
+       fits, does_not_fit or unknown.
+    3. Released — for an upstream fix, is it in a released version (release
+       notes, tags, `gh api repos/<o>/<r>/releases`)? yes, no, n/a or unknown.
+    4. Contradictions — `gh search issues -R <o>/<r> "<key terms>" --state open`
+       for open issues saying it does not work; list their URLs.
+    5. Verdict — verified: at least one supported T1 or T2 source, version
+       fit is not does_not_fit, nothing contradicts it; weak: only partial or
+       T3 support, or fit unknown; rejected: no source supports it, it does
+       not fit, or it is dead or withdrawn.
+    Also compare each lane's summary with its assigned question: substituted
+    when it answered an easier nearby question.
+
+    Use each candidate `key` and evidence `id` exactly as the lane file
+    writes them.
+
+    Failures. This run is unattended: never ask a question. A timeout, 403 or
+    429: retry once, then label the source unreachable. Never give a
+    `supported` label you did not check. Always write the file.
+
+    Write {{OUT_DIR}}/audit-v{{ITER}}.json:
+    {"pass": {{ITER}},
+     "evidence": [{"lane": "<lane id>", "candidate": "<key>", "evidence": "<id>",
+                   "verdict": "supported|partial|not_supported|unreachable",
+                   "checked_via": "fetch|curl|gh|clone", "status": 200, "note": "…"}],
+     "candidates": [{"lane": "<lane id>", "candidate": "<key>",
+                     "verdict": "verified|weak|rejected",
+                     "version_fit": "fits|does_not_fit|unknown",
+                     "fix_released": "yes|no|n/a|unknown",
+                     "contradicting_issues": ["<url>"], "reason": "…"}],
+     "fidelity": [{"lane": "<lane id>", "verdict": "exact|narrowed|substituted", "note": "…"}],
+     "saturation": "<one sentence: did this pass find new usable solutions, or restate known ones?>"}
+"#
+
+// ── Rebuttal ──────────────────────────────────────────────────────────────────
+
+prompt rebuttal-body #"
+    You support pass {{ITER}} of a jury that picks the best practical
+    solution from a shortlist, for:
+    {{PROMPT}}
+
+    Read {{OUT_DIR}}/disputes-v{{ITER}}.json. If it is missing or [] (always
+    on pass 1), write {{OUT_DIR}}/rebuttal-v{{ITER}}.md containing exactly
+    "No disputes to research on pass {{ITER}}." and stop.
+
+    Otherwise each entry is a criterion on which the jurors' scores of a
+    candidate differ by 2 or more, with each juror's rationale. For each one,
+    find the evidence that settles it — facts, not opinions: the release
+    notes, issue, docs or code that decides it. Read
+    {{OUT_DIR}}/candidates.json for the candidate's evidence so far and
+    {{OUT_DIR}}/problem.json for the versions and constraints.
+
+    Tools (names differ by client): web search, web fetch (or
+    `curl -sSL --max-time 30 "<url>" | head -c 200000`), a shell with `gh`
+    and `curl`; resolve search_web redirect links with
+    `curl -sS --max-time 20 -D - "<link>" | grep -i '^location:'`. About 30
+    calls. Record only pages you read in this run. This run is unattended:
+    never ask a question, and always write the file.
+
+    Write {{OUT_DIR}}/rebuttal-v{{ITER}}.md: one
+    `## <candidate> / <criterion>` section per dispute — the point in
+    dispute, what you fetched (URL, tier T1/T2/T3, date, a verbatim quote of
+    at most 40 words), what it settles and what it leaves open. Make no
+    recommendation: the jurors decide.
+"#
+
+// ── Juror ─────────────────────────────────────────────────────────────────────
+
+prompt juror-body #"
+    You are juror `{{j.id}}` (a model family) on pass {{ITER}} of a jury
+    that picks the best PRACTICAL solution for:
+    {{PROMPT}}
+
+    Judge from the audited files, not from memory:
+      {{OUT_DIR}}/problem.json     versions, constraints, success test;
+      {{OUT_DIR}}/shortlist.json   the candidates — score ALL of them;
+      {{OUT_DIR}}/candidates.json  each candidate's evidence with the
+                                   checker's verdicts, maintenance (gh) and
+                                   advisories (OSV);
+      {{OUT_DIR}}/disputes-v{{ITER}}.json and {{OUT_DIR}}/rebuttal-v{{ITER}}.md
+                                   (from pass 2: what the jurors split on,
+                                   and the new evidence).
+    Do NOT read any scores-*.json or decision*.json file: your scores must
+    be independent of the other jurors'.
+
+    Tally report on the previous pass (context only):
+    {{GATE_FEEDBACK}}
+
+    You may spot-check up to 5 sources (web fetch, curl or gh) when the
+    recorded evidence is not enough; list them under spot_checks.
+
+    Score every shortlisted candidate 0-3 on each criterion (3 = strong,
+    0 = fails):
+      version_fit      works with the versions and platform in problem.json
+                       (0 when it does not fit);
+      evidence         strength of its citable evidence (supported T1 > T2 >
+                       T3; unchecked or unsupported evidence counts for nothing);
+      maintenance      maintained: recent release or push, not archived,
+                       maintainers answer issues;
+      known_issues     no open contradicting issues and no advisories for the
+                       version to use (3 = none);
+      constraints_fit  respects the hard constraints and meets the success test;
+      effort_risk      low effort and low risk to adopt, and easy to reverse.
+    Give a one-sentence rationale per criterion that cites the evidence (URL
+    or evidence id). Set `blocking` only when the candidate must not be
+    recommended at all (it cannot work here, it is unsafe or abandoned), and
+    say why.
+
+    This run is unattended: never ask a question, and always write the file.
+
+    Write {{OUT_DIR}}/scores-{{j.id}}-v{{ITER}}.json:
+    {"juror": "{{j.id}}", "pass": {{ITER}},
+     "scores": [{"candidate": "<key from shortlist.json>",
+                 "criteria": {"version_fit": 0, "evidence": 0, "maintenance": 0,
+                              "known_issues": 0, "constraints_fit": 0, "effort_risk": 0},
+                 "rationale": {"version_fit": "…", "evidence": "…", "maintenance": "…",
+                               "known_issues": "…", "constraints_fit": "…", "effort_risk": "…"},
+                 "blocking": ""}],
+     "spot_checks": [{"url": "…", "result": "…"}]}
+"#
+
+// ── Report ────────────────────────────────────────────────────────────────────
+
+prompt report-body #"
+    Write the final report of a deep search for practical solutions. It is
+    the document the reader opens first, so it must stand on its own: the
+    answer, the conclusions, the findings of every facet. It must also link
+    the run's documents for every detail, so the reader can go from a
+    conclusion to its facet page, then the candidate card, then the source.
+
+    The brief:
+    {{PROMPT}}
+
+    Tools: a shell, only for the two digest.py commands below
+    (`$GAVIERO_ROOT` is an environment variable the shell expands). Do no
+    new research: no web search, no fetch. Everything you write comes from
+    the run's files.
+
+    1. Rebuild the run's documents. This is cheap and idempotent, and a run
+       made before the documents existed gets them now:
+         {{PYTHON}} -B {{TOOLS_DIR}}/digest.py {{OUT_DIR}}
+       If it fails, work from candidates.json and the lane files instead,
+       link the lane files rather than cards and facet pages, and say so
+       under How the search went.
+
+    2. Read, under {{OUT_DIR}}/:
+         problem.md            the pinned problem: goal, success test,
+                               environment, facets;
+         candidates.md         every candidate: status, checker verdict,
+                               best tier, version fit, score, families;
+         facets/<facet>.md     every facet page: its candidates, and each
+                               lane's question, outcome, summary, dead ends
+                               and leads;
+         candidates/<card>.md  the card of every candidate you name in the
+                               Summary, Conclusions or What to do: how to
+                               apply it, risks, audits, and its evidence
+                               with the checker's verdicts. Read a card
+                               before you write about its candidate;
+         journal.md, metrics-v*.json, shortlist.json  how the search went;
+         decision.json and recommendation.md, when they exist (the jury of
+                               deep-search-decide has run).
+       Do not read candidates.json whole: the cards are its readable form.
+
+    Rules.
+    - Ground every statement in those files. Copy versions, flags, commands
+      and numbers exactly as the cards give them, with their conditions
+      (hardware, version, setting). Never round, combine or extrapolate them
+      without saying the result is your estimate.
+    - Give the strength of every conclusion:
+        verified   the checker verified the candidate on T1 or T2 sources;
+        weak       only partial or T3 support, or the version fit is unknown;
+        inference  your reading of several findings; say which ones.
+      A conclusion that rests only on weak candidates is never presented as
+      settled.
+    - Web links may only be URLs from a card's "Citable" evidence, a card's
+      open issues, or a candidate's repository. Evidence a card lists under
+      "Not citable" may appear only under Open questions and leads or
+      Rejected and dead ends, labelled unverified. Never add a URL the run
+      did not record.
+    - Document links are relative to {{OUT_DIR}}/. Copy them from
+      candidates.md and the facet pages, e.g. [f2](facets/f2.md),
+      [llama.cpp](candidates/ggml-org__llama.cpp.md), [the brief](problem.md),
+      [l2-p1](l2-p1-lane-v1.json). Link every facet page at least once, and
+      link a candidate's card the first time a section names it.
+    - The jury. When decision.json exists, follow it: give its status and
+      leader in the Summary and link recommendation.md. When the status is
+      contested or no_recommendation, say so and present no winner as
+      settled. When there is no decision.json, invent no winner: the
+      conclusions come from the checker's verdicts and the evidence.
+    - Plain, direct prose. Use tables only to compare. Keep the report as
+      long as the findings need and no longer, about 1,500-4,000 words.
+      The detail lives in the linked documents.
+
+    3. Write {{OUT_DIR}}/report.md: a `# ` title that names the problem, then
+       exactly these `##` sections in this order (### subsections are fine):
+         ## Summary — the answer to the brief in one or two short paragraphs:
+            what works now, the recommended path, how sure the run is, and
+            what stays open.
+         ## Conclusions — 5-12 numbered conclusions. Each one: one or two
+            sentences, its strength (verified, weak or inference), links to
+            the cards and facet pages behind it, and its best source.
+         ## What to do — numbered concrete steps in the order to take them
+            (install, configure, run, verify), taken from the "How to apply"
+            of the candidates you recommend. Each step names its card and
+            source, and a step that rests on weak evidence says so. When the
+            brief asks for a landscape rather than one fix, give the
+            recommended setup first, then what to try next and when.
+         ## Findings by facet — one `### <facet id> — <label>` per facet in
+            problem.md: what the lanes found, the best candidates and how
+            they compare, what was ruled out, then
+            "Details: [facets/<id>.md](facets/<id>.md)".
+         ## Success test — each part of problem.md's success test: met by the
+            evidence, partly met, or open, and what would settle it (often a
+            local measurement no search can replace).
+         ## Open questions and leads — what the run could not settle,
+            contradictions between sources, unverified leads (labelled), and
+            what would change the conclusions.
+         ## Rejected and dead ends — each dropped or rejected candidate on one
+            line, with the reason and its card; the dead ends that matter.
+         ## How the search went — passes, lanes per family and lens, the stop
+            rule, the counts from the metrics, lanes the checker found
+            narrowed or substituted, and the jury when it ran; link
+            journal.md.
+         ## Documents — a table, document | what it holds, covering
+            problem.md, journal.md, candidates.md, facets/, candidates/, the
+            lane files, audit-vN.json, candidates.json, shortlist.json,
+            metrics-vN.json, and recommendation.md when it exists.
+
+    4. Check the report:
+         {{PYTHON}} -B {{TOOLS_DIR}}/digest.py {{OUT_DIR}} --check
+       It lists missing or out-of-order sections, broken document links,
+       facet pages never linked, and web links that the run did not record
+       or that are not citable where they stand. Fix every problem and run
+       it again, at most 3 times. If the command cannot run, check the links
+       yourself. If problems remain, list them at the end of How the search
+       went.
+
+    This run is unattended: never ask a question, and always write the file.
+"#
+
+prompt recommend-body #"
+    Write the jury's recommendation of a deep search for practical
+    solutions. report.md, when it exists, summarises every finding of the
+    run. This document gives the jury's pick. The two link each other
+    (deep-search-report folds the jury's result into report.md).
+
+    The brief:
+    {{PROMPT}}
+
+    Inputs under {{OUT_DIR}}/: problem.json, candidates.json, shortlist.json,
+    decision.json (the jury's result: status, leader, ranking, dropped
+    self-family scores, disputes), every scores-*-v*.json, every
+    rebuttal-v*.md, journal.md and the metrics-v*.json files. When they
+    exist, the readable cards candidates/<card>.md (the candidate key with
+    / as __) and report.md.
+
+    Rules. Cite sources as markdown links, using only URLs from
+    candidates.json evidence whose verdict is supported or partial (state a
+    partial one at the strength the checker found). Other evidence may appear
+    only under "Unverified leads", labelled as such. Never add a source the
+    run did not record. Follow decision.json: when its status is contested
+    or no_recommendation, say so plainly and do not present a winner as
+    settled. Link each candidate's card when it exists.
+
+    Write {{OUT_DIR}}/recommendation.md. Its first line links
+    [the report](report.md) when report.md exists. Then exactly these `##`
+    sections, in order:
+      ## Recommendation — the leader, or "No clear winner", in 2-4 sentences:
+         what it is, why it won, the decision status and the vote.
+      ## How to apply — numbered concrete steps for the recommended solution
+         (commands, configuration, versions), each citing its source.
+      ## Alternatives — the other shortlisted candidates, and when to choose
+         each instead.
+      ## Evidence — a table: candidate | kind | best source tier | checker
+         verdict | version fit | maintenance (pushed_at, archived) |
+         advisories | jury mean of 18.
+      ## Risks and open issues — known issues, advisories, contested points,
+         what would change the recommendation.
+      ## Rejected — candidates dropped or not shortlisted, one line each with
+         the reason.
+      ## Jury — per juror family: its ranking and totals; the self-family
+         scores the tally dropped; the disputes and what the rebuttal found.
+      ## Unverified leads — labelled as such.
+      ## How the search went — passes, lanes per family, what was abandoned
+         and why (journal.md, metrics).
+"#
+
+// ── Agents ────────────────────────────────────────────────────────────────────
+
+agent frame {
+    description "Frame the problem and map its sources"
+    tier high
+    tools ["WebSearch" "WebFetch" "Bash"]
+    scope {
+        owned [
+            "{{OUT_DIR}}/problem.json"
+            "{{OUT_DIR}}/problem.md"
+        ]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/problem.md"]
+    produces json ["{{OUT_DIR}}/problem.json"]
+    timeout 1800
+    prompt frame-body
+}
+
+agent planner {
+    description "Plan the lanes of pass {{ITER}}"
+    tier high
+    depends_on [frame]
+    tools ["WebSearch" "WebFetch"]
+    scope {
+        owned [
+            "{{OUT_DIR}}/lanes-v*.json"
+            "{{OUT_DIR}}/journal.md"
+        ]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/journal.md"]
+    produces json ["{{OUT_DIR}}/lanes-v{{ITER}}.json"]
+    timeout 1800
+    prompt plan-body
+}
+
+agent lane {
+    description "Lane {{l.id}} ({{l.lens}}, {{l.family}})"
+    tier high
+    depends_on [planner]
+    tools ["WebSearch" "WebFetch" "Bash"]
+    scope {
+        owned ["{{OUT_DIR}}/{{l.id}}-lane-v*.json"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces json ["{{OUT_DIR}}/{{l.id}}-lane-v{{ITER}}.json"]
+    timeout 2400
+    prompt lane-body
+}
+
+agent checker {
+    description "Check the evidence of pass {{ITER}}"
+    tier medium
+    depends_on [lane]
+    tools ["WebSearch" "WebFetch" "Bash"]
+    scope {
+        owned ["{{OUT_DIR}}/audit-v*.json"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces json ["{{OUT_DIR}}/audit-v{{ITER}}.json"]
+    timeout 2400
+    prompt check-body
+}
+
+agent rebuttal {
+    description "Research the jury's disputes, pass {{ITER}}"
+    tier high
+    tools ["WebSearch" "WebFetch" "Bash"]
+    scope {
+        owned ["{{OUT_DIR}}/rebuttal-v*.md"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/rebuttal-v{{ITER}}.md"]
+    timeout 1800
+    prompt rebuttal-body
+}
+
+agent juror {
+    description "Juror {{j.id}}, pass {{ITER}}"
+    tier high
+    depends_on [rebuttal]
+    tools ["WebFetch" "Bash"]
+    scope {
+        owned ["{{OUT_DIR}}/scores-{{j.id}}-v*.json"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces json ["{{OUT_DIR}}/scores-{{j.id}}-v{{ITER}}.json"]
+    timeout 1800
+    prompt juror-body
+}
+
+agent report {
+    description "Write the final report, linking the run's documents"
+    tier high
+    depends_on [checker]
+    tools ["Bash"]
+    scope {
+        owned [
+            "{{OUT_DIR}}/report.md"
+            "{{OUT_DIR}}/candidates.md"
+            "{{OUT_DIR}}/candidates/*.md"
+            "{{OUT_DIR}}/facets/*.md"
+        ]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/report.md"]
+    timeout 2400
+    prompt report-body
+}
+
+// `report` without depends_on, for deep-search-report. A dependency on an
+// agent outside the workflow never completes, so it would skip the agent
+// (gaviero-core swarm/pipeline.rs, unmet_dependency_ids).
+agent report-only {
+    description "Rewrite the final report of an existing run"
+    tier high
+    tools ["Bash"]
+    scope {
+        owned [
+            "{{OUT_DIR}}/report.md"
+            "{{OUT_DIR}}/candidates.md"
+            "{{OUT_DIR}}/candidates/*.md"
+            "{{OUT_DIR}}/facets/*.md"
+        ]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/report.md"]
+    timeout 2400
+    prompt report-body
+}
+
+agent recommend {
+    description "Write the jury's recommendation"
+    tier high
+    depends_on [juror]
+    tools ["WebFetch"]
+    scope {
+        owned ["{{OUT_DIR}}/recommendation.md"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/recommendation.md"]
+    timeout 1800
+    prompt recommend-body
+}
+
+// ── Workflows ─────────────────────────────────────────────────────────────────
+
+workflow deep-search {
+    execution_mode document
+    max_parallel 4
+    budget { wall "5h" usd 30 }
+    steps [
+        frame
+        loop {
+            agents [planner checker]
+            for l in json "{{OUT_DIR}}/lanes-v{{ITER}}.json" parallel max 6 { lane }
+            max_iterations 4
+            until command "{{PYTHON}} -B {{TOOLS_DIR}}/search_gate.py {{OUT_DIR}} {{ITER}} --shortlist {{SHORTLIST_SIZE}}"
+        }
+        // depends_on [checker]: runs once, after the loop
+        report
+    ]
+}
+
+workflow deep-search-decide {
+    execution_mode document
+    max_parallel 2
+    budget { wall "2h" usd 10 }
+    param jurors [
+        { id "claude"   tier high }
+        { id "deepseek" tier high-deepseek }
+    ]
+    steps [
+        loop {
+            agents [rebuttal]
+            for j in jurors parallel { juror }
+            max_iterations 3
+            until command "{{PYTHON}} -B {{TOOLS_DIR}}/tally.py {{OUT_DIR}} {{ITER}} --margin {{MARGIN}}"
+        }
+        recommend
+    ]
+}
+
+workflow deep-search-report {
+    execution_mode document
+    budget { wall "1h" usd 5 }
+    steps [ report-only ]
+}
