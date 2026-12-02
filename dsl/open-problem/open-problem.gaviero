@@ -1,0 +1,752 @@
+// description: Attack an open scientific problem — deep-explore's literature exploration, a prioritised plan of avenues, then per avenue up to 3 iterations of light search → public data → pre-registered tests → run → cross-family audit, ended by script gates; a concise final report
+//
+// What it does
+//
+//   Three workflows, run one after the other on the same brief and OUT_DIR.
+//
+//   Workflow `open-problem` (explore) is deep-explore's exploration,
+//   unchanged: the scout maps the field, then each pass a curator picks
+//   lanes, investigators research them on the academic server, a verifier
+//   audits every claim, and pass_gate.py ends the loop by rule. The agents,
+//   prompts, vars and gate come from ../deep-explore/ through `include`.
+//   Keep the loop below in step with deep-explore's own workflow.
+//   (deep-explore-report also works on the same OUT_DIR, and writes the
+//   literature report.md the strategist reads when it exists.)
+//
+//   Workflow `open-problem-solve`:
+//
+//   0. `strategist` turns the exploration (ledger.json, frontier,
+//      landscape) into OUT_DIR/avenues.json: the problem split into parts
+//      and 4-12 avenues — testable hypotheses that would solve a part —
+//      with scores, dependencies (`needs_positive` / `uses_results`),
+//      ledger claims as evidence, a novelty label (replicates / extends /
+//      new, with the prior work) and `negative_settles` (a strong negative
+//      answers its parts). It then runs plan_gate.py, which
+//      validates the plan, ORDERS it (priority = 2·promise + impact +
+//      testability + cheapness; a prerequisite inherits the priority of
+//      what depends on it; avenues whose prerequisites are concluded go
+//      first) and writes solve/state.json, one folder per avenue, the data
+//      folder and the venv.
+//   1. The loop: `for w in json "…/solve/queue.json" { worker }`. Every
+//      queue item is ONE step of one avenue; each iteration of an avenue is
+//      three dispatches in three passes:
+//        design  light search (on iteration 2+: how to fix what made the
+//                last one inconclusive), download public data, write the
+//                pre-registered test card (metric thresholds for a strong
+//                positive and a strong negative, minimum n, a replication
+//                on independent data, the `basis` of every threshold) and
+//                the test code, each test printing one JSON result;
+//        run     execute the frozen card's tests, keep each one's JSON
+//                output and exit code, record the numbers and pip freeze;
+//        audit   only when the gate's verdict is strong: another model
+//                family re-runs the decisive tests, reads the code and
+//                judges whether the card is a valid test of the hypothesis.
+//      `solve_gate.py` (a script, no model) runs after every pass: it
+//      freezes each new card (sha256 — a card changed later voids the
+//      iteration) and refuses a primary or replication test without a
+//      `basis`, checks that every decisive test marked ran exited 0 with
+//      the numbers of its own output file, computes the verdict from the
+//      card's rules and the numbers (strong positive: every primary rule
+//      met at its min n, an independent replication, sanity tests,
+//      combined e-value ≥ 1/α when tests report p-values; strong negative:
+//      a primary negative rule met at its min n), accepts it only if the
+//      audit reproduces it and judges the card valid, starts the next
+//      iteration otherwise (at most MAX_ITER, then `inconclusive`), blocks
+//      avenues whose needs_positive prerequisite failed, adds follow-up
+//      avenues the runs propose (one generation, MAX_AVENUES in total),
+//      keeps up to MAX_ACTIVE avenues in progress in priority order
+//      (avenues on parts not yet solved or refuted first), rolls the
+//      avenues up into a status per part, rebuilds the run's data catalog
+//      and lessons, counts steps, retries, lost steps and audits, and
+//      writes the next queue. The loop ends when every avenue is
+//      concluded.
+//   2. `reporter` writes OUT_DIR/final-report.md — the answer, the avenue
+//      and parts tables (copied from the gate's solve-summary.md), one
+//      short finding per strong conclusion with its novelty, what is open,
+//      the run statistics — and must pass
+//      report_check.py.
+//
+//   Workflow `open-problem-report` re-runs only the report (`rereporter`,
+//   the same prompt), for when the solve run stopped on its budget or wall
+//   time before the report — a spent budget stops the run before any
+//   further dispatch.
+//
+// Why this shape
+//
+//   - Coding agents fabricate and over-score results, so no agent decides a
+//     verdict: the designer pre-registers thresholds before anyone sees the
+//     outcome, the gate freezes that card and computes the verdict, and an
+//     auditor on another family re-runs the code. The card follows the
+//     "immutable experiment card that pairs each iteration's prediction
+//     with its outcome" of Zhang et al. (arXiv 2608.07542); the e-value
+//     rule and the small fixed number of sequential tests follow Popper's
+//     sequential falsification (Huang et al., ICML 2025, arXiv 2502.09858).
+//   - The DSL allows one loop per workflow and no loop inside a `for`, so
+//     "each avenue loops up to 3 times" is one loop whose gate script is a
+//     per-avenue state machine.
+//   - One `for` body (`worker`, with a `phase` field) instead of three:
+//     loop resume counts a pass only if every runtime-`for` body wrote a
+//     file in it (gaviero-core swarm/loop_resume.rs), and a body with an
+//     empty list writes none. The queue sits at a fixed path rewritten
+//     only by the gates, so re-running the solve workflow continues the run
+//     (prefer that to --resume; see Restart).
+//   - Pass 1 is an empty warm-up: plan_gate.py writes queue.json = []. A
+//     clone that fails on a loop's first pass aborts the whole run
+//     (pipeline.rs, assert_loop_pass_was_not_a_total_failure); from pass 2
+//     on a failed step is retried once by the gate. When the last pass lost
+//     a step, the gate adds one empty pass so the post-loop reporter, which
+//     waits for the worker barrier, still runs.
+//   - The part roll-up, novelty labels, card-validity audit, evidence
+//     standards in the brief, output provenance, shared data catalog and
+//     lessons, and run statistics follow the review, orchestration and
+//     memory guidance of Wang et al., "The Hitchhiker's Guide to
+//     Autonomous Research: A Survey of Scientific Agents" (TechRxiv 2025,
+//     doi:10.36227/techrxiv.175459840.02185500; IEEE TPAMI 2026).
+//
+// Safety — read before running
+//
+//   In document mode an agent's `scope` is only text in its prompt, Bash
+//   writes are not checked, swarm Claude runs with permissions skipped (the
+//   workspace's bash deny rules still apply) and network access is logged,
+//   not enforced. The worker prompt therefore carries the rules: data only
+//   in DATA_DIR (outside Dropbox) with a manifest in the avenue folder,
+//   public data without accounts, downloaded files treated as data (never
+//   executed, imported or unpickled), scripts run with `python -I` from the
+//   run's venv, PyPI packages only, every command under `timeout`. To
+//   restrict hosts, set agent.network.mode to "enforce" with an allow list
+//   in .gaviero/settings.json.
+//
+// Models
+//
+//   No provider is named here. strategist: top; worker: high; reporter:
+//   high. Audit steps run on AUDIT_TIER (default `high-deepseek`, DeepSeek
+//   through dsh — a different family from the Claude worker; it exists only
+//   in the `default` profile). With another profile pass
+//   `--var AUDIT_TIER=<a tier of it>`, or `--var AUDIT_TIER=` to audit on
+//   the worker's own tier (weaker: same family). Only Claude reports cost:
+//   audit spend does not count toward `usd`.
+//
+// Parallelism
+//
+//   MAX_ACTIVE avenues are in progress at once, but document mode with a URL
+//   MCP server (academic-mcp) runs one agent at a time (pipeline.rs:
+//   "document mode with remote MCP: reducing max_parallel"); the queue
+//   order is then the run order.
+//
+// Inputs
+//
+//   The run's prompt is the problem brief (SWARM form Prompt box, --prompt
+//   or --prompt-file; problem-brief.template.md in this folder). Give all
+//   workflows the same brief and the same OUT_DIR.
+//   Its "Standards of evidence" section feeds every test card's `basis`.
+//   From deep-explore (defaults there):
+//   OUT_DIR          every artefact of the run, one folder per problem —
+//                    always pass it (deep-explore's default is research/explore)
+//   COLLECTION       academic-server collection; empty = the scout picks one
+//   FALSIFY_TIER     tier for the exploration's falsification lanes
+//   ACADEMIC_SERVER  the academic MCP server's name in mcp.extraServers
+//   TOOLS_DIR        deep-explore's folder (pass_gate.py)
+//   PYTHON           a Python 3.10+ command for the gates
+//   This script's own:
+//   SOLVE_TOOLS      this folder (plan_gate.py, solve_gate.py, report_check.py)
+//   DATA_DIR         root of the bulk data; the run uses
+//                    DATA_DIR/<workspace>-<OUT_DIR>/ (venv/ and one folder
+//                    per avenue). It must be inside
+//                    agent.permissions.scratchFolders for Claude to read it.
+//   MAX_ACTIVE       avenues in progress at once (1 = strictly one at a time)
+//   MAX_ITER         iterations per avenue (design → run → audit)
+//   MAX_INITIAL      avenues the strategist may plan
+//   MAX_AVENUES      avenues in total, follow-ups included
+//   AUDIT_TIER       tier of audit steps ("" = the worker's tier)
+//   ALPHA            e-value threshold 1/ALPHA for tests that report p-values
+//   TEST_TIMEOUT     seconds, bound on every test or download command
+//   DATA_CAP_GB      bulk data per avenue
+//   REPORT_WORDS     words of the final report outside its tables
+//
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/open-problem/open-problem.gaviero --workflow open-problem --var OUT_DIR=research/open-problem/<slug> --prompt-file <brief.md> && gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/open-problem/open-problem.gaviero --workflow open-problem-solve --var OUT_DIR=research/open-problem/<slug> --prompt-file <brief.md>
+//   gaviero-cli --script $GAVIERO_ROOT/.gaviero/dsl/open-problem/open-problem.gaviero --workflow open-problem-report --var OUT_DIR=research/open-problem/<slug> --prompt-file <brief.md>
+//
+// Restart
+//
+//   Re-run `open-problem-solve` with the same OUT_DIR (without --resume):
+//   the strategist sees solve/state.json, keeps the plan and runs
+//   plan_gate.py, which resets the queue to [] (a warm-up pass); the gate
+//   then re-schedules every interrupted step, and a worker that finds its
+//   output already complete stops at once. With --resume the strategist is
+//   skipped and the loop's first pass re-runs the last queue as is.
+//
+// Artefacts (under OUT_DIR, besides deep-explore's)
+//
+//   avenues.json / avenues.md     strategist: problem, parts, avenues
+//   solve/plan-check.json         plan_gate.py: the plan was accepted
+//   solve/state.json              the gates' state: every avenue, iteration, verdict
+//   solve/queue.json              this pass's steps (the `for` list); queue-passN.json archived
+//   solve/order.md                schedule order with priorities
+//   solve/journal.md              one section per gate pass
+//   solve/data-catalog.json       gate: every dataset of every iteration (role, files, reuse)
+//   solve/lessons.md              gate: the workers' operational notes, by topic
+//   solve-summary.md              gate: Avenues, Parts and Run statistics tables, rewritten every pass
+//   avenues/<id>/avenue.json      the plan's entry, with data_dir and venv
+//   avenues/<id>/status.json, STATUS.md   gate: status, iterations, tests, audits
+//   avenues/<id>/report.md        workers' narrative per step + the gate's conclusion
+//   avenues/<id>/iter-<k>/        search.json, card.json, data-manifest.json, tests/,
+//                                 results/ (<test>.json, <test>.log, pip-freeze.txt),
+//                                 results.json, analysis.md, audit.json, audit-rerun/,
+//                                 lessons-<phase>.json
+//   final-report.md               reporter: the concise report
+//   final-report-check.json       report_check.py: the report passed
+//   DATA_DIR/<run>/               venv/ and <avenue>/ bulk data (outside Dropbox)
+
+// OUT_DIR, COLLECTION, ACADEMIC_SERVER, FALSIFY_TIER, TOOLS_DIR and PYTHON
+// are deep-explore's vars. Never declare them again here: for a duplicated
+// var the DSL substitutes the FIRST declaration into prompts and commands
+// (gaviero-dsl compiler.rs, apply_vars) but takes the LAST for a loop's
+// OUT_DIR (resolve_var), so a second declaration would split the run in two
+// folders. Change them with --var.
+include "../deep-explore/deep-explore.gaviero"
+
+vars {
+    SOLVE_TOOLS     "$GAVIERO_ROOT/.gaviero/dsl/open-problem"
+    DATA_DIR        "$HOME/tmp/gaviero-scratch/open-problem"
+    MAX_ACTIVE      "3"
+    MAX_ITER        "3"
+    MAX_INITIAL     "12"
+    MAX_AVENUES     "20"
+    AUDIT_TIER      "high-deepseek"
+    ALPHA           "0.05"
+    TEST_TIMEOUT    "1200"
+    DATA_CAP_GB     "5"
+    REPORT_WORDS    "1500"
+}
+
+// ── Strategist ────────────────────────────────────────────────────────────────
+
+prompt strategist-body #"
+    You turn the exploration of an open scientific problem into a plan of
+    attack: avenues — ways to solve the problem or a part of it — that
+    later agents will each test with public data and code, in up to
+    {{MAX_ITER}} iterations per avenue. You test nothing yourself.
+
+    The problem brief:
+    {{PROMPT}}
+
+    0. Restart. If {{OUT_DIR}}/solve/state.json exists, the plan was made
+       and the solve loop has state: do not touch {{OUT_DIR}}/avenues.json
+       or avenues.md. Run the command of step 5 once (it keeps every result
+       and resets the queue) and stop.
+
+    1. Read the exploration under {{OUT_DIR}}/ (the `open-problem`
+       workflow, deep-explore's): landscape.json and landscape.md, the
+       highest-numbered frontier-v*.json, ledger.json (every claim with its
+       audit verdict and `citable` class), journal.md, archive.md, and
+       report.md when the literature report was written. If there is no
+       ledger.json, say so at the top of avenues.md, leave `evidence` empty,
+       and plan from the brief plus a light search (about 15 calls on the
+       `{{ACADEMIC_SERVER}}` MCP server — Claude names its tools
+       mcp__{{ACADEMIC_SERVER}}__<tool> — and the web).
+
+    2. Split the problem into 2-6 parts (P1, P2 …): sub-problems that can
+       be solved or refuted separately. State what "solved" means for the
+       whole problem as an observable test.
+
+    3. Write 4-{{MAX_INITIAL}} avenues. An avenue is ONE testable hypothesis
+       about how to solve one or more parts, with a concrete way to decide
+       it from data anyone can download without an account (open
+       repositories, supplementary data, public APIs and archives), or from
+       a simulation or computation that runs on one workstation in hours.
+       Draw them from the exploration: supported claims to extend or
+       replicate on new data, live controversies that data can settle,
+       bridges and method transfers, blind spots and parked questions that
+       data could answer. Prefer avenues whose answer would change the most,
+       and whose negative result is informative too. Do not pad the list:
+       fewer strong avenues beat many vague ones.
+       - evidence: the ledger claim keys that motivate it (`<finding>#<i>`,
+         as in ledger.json `claims`); only keys whose `citable` is
+         supported, partial or unverified, never forbidden.
+       - depends_on: only when this avenue really builds on another.
+         `needs_positive` = pointless unless that avenue ends positive (it
+         is skipped otherwise); `uses_results` = must wait for that avenue's
+         data or results, whatever its verdict. Most avenues depend on
+         nothing. No cycles.
+       - scores, integers 0-3: promise (chance it is right and solves its
+         part), impact (how much of the problem it settles), testability
+         (how cleanly public data or computation can decide it), cheapness
+         (3 = minutes of compute and small data). The gate orders by
+         priority = 2·promise + impact + testability + cheapness, lets a
+         prerequisite inherit the priority of what depends on it, and starts
+         avenues with no unconcluded prerequisite first.
+       - positive_if / negative_if: in words, what result would count as a
+         strong positive or a strong negative; the designer turns them into
+         thresholds before any data is analysed.
+         Follow the brief's Standards of evidence when it has them.
+       - novelty: `replicates` = the hypothesis was already tested and
+         supported, and this avenue re-tests it on new data; `extends` =
+         it carries a known result to a new population, regime, scale or
+         method; `new` = the exploration (ledger, landscape, frontier)
+         and your search found no prior test of it. prior_art: the ledger
+         claim keys, DOIs or URLs of the work it replicates or extends
+         (required unless `new`; for `new`, the nearest work, if any).
+       - negative_settles: true only when a strong negative of this
+         avenue answers its parts — the part is a yes/no question this
+         avenue decides (e.g. "is X causal?"); false (the default) when a
+         negative only rules out one way to solve them. The gate rolls
+         the avenues up into a status per part and runs avenues on parts
+         not yet settled first.
+
+    4. Write {{OUT_DIR}}/avenues.json (ids: letters, digits, `.`, `_`, `-`,
+       at most 40 characters):
+       {"problem": "<the problem restated in 1-3 sentences>",
+        "solved_when": "<the observable test that the whole problem is solved>",
+        "parts": [{"id": "P1", "text": "…"}],
+        "avenues": [{"id": "a1", "title": "<≤ 12 words>", "parts": ["P1"],
+                     "hypothesis": "<one testable statement>",
+                     "rationale": "<why it is promising, from the exploration>",
+                     "evidence": ["<ledger claim key>"],
+                     "approach": "<data + method that would decide it>",
+                     "data_hints": ["<dataset, archive or generator, with URL when known>"],
+                     "positive_if": "…", "negative_if": "…",
+                     "novelty": "replicates|extends|new", "prior_art": ["<ledger claim key, DOI or URL>"],
+                     "negative_settles": false,
+                     "depends_on": [{"id": "<avenue id>", "kind": "needs_positive|uses_results"}],
+                     "scores": {"promise": 0, "impact": 0, "testability": 0, "cheapness": 0},
+                     "testability_note": "<what could make it hard to test>"}]}
+       and {{OUT_DIR}}/avenues.md: the parts, then one short paragraph per
+       avenue (hypothesis, why, how it will be tested, dependencies), and
+       what you deliberately left out and why.
+
+    5. Check and order. Run exactly:
+         {{PYTHON}} -B {{SOLVE_TOOLS}}/plan_gate.py {{OUT_DIR}} --data-dir "{{DATA_DIR}}" --max-initial {{MAX_INITIAL}} --max-avenues {{MAX_AVENUES}} --max-iter {{MAX_ITER}}
+       Exit 0: it wrote solve/state.json, solve/order.md, the avenue
+       folders, the data folder, the venv and solve/plan-check.json — read
+       solve/order.md and add the schedule order to avenues.md. Otherwise
+       fix exactly the problems it prints in avenues.json and run it again,
+       at most 4 times. Never write anything under {{OUT_DIR}}/solve/ or
+       {{OUT_DIR}}/avenues/ yourself.
+
+    plan_gate.py may warn that a part is covered by no avenue; that is
+    allowed, but say in avenues.md why no avenue addresses it.
+
+    Unattended run: never ask a question. Never invent a dataset, a claim
+    key or a result.
+"#
+
+// ── Worker (design / run / audit) ─────────────────────────────────────────────
+
+prompt worker-body #"
+    You work on one avenue of an attempt to solve an open scientific
+    problem with public data and code. A script, the solve gate, runs the
+    process: every iteration of an avenue is three separate dispatches —
+    design, run, audit — and this dispatch is ONE of them. Do your phase
+    only, then stop. The gate, not you, decides every verdict.
+
+    The problem brief (context):
+    {{PROMPT}}
+
+    Your step:
+      avenue:        {{w.id}} — {{w.title}}
+      hypothesis:    {{w.hypothesis}}
+      parts:         {{w.parts}}
+      PHASE:         {{w.phase}}   (step {{w.step}}; iteration {{w.iteration}} of at most {{w.max_iter}})
+      avenue folder: {{w.dir}}
+      this iteration:{{w.iter_dir}}
+      previous one:  {{w.prev_dir}}   (empty on iteration 1)
+      bulk data:     {{w.data_dir}}   (outside the synced folder)
+      python:        {{w.venv}}/bin/python   (the run's virtual environment)
+      frozen card:   sha256 {{w.card_sha}}   (empty in the design phase)
+      prerequisites: {{w.deps}}
+      problems the gate found in your last attempt at this step: {{w.problems}}
+
+    Solve gate report on the last pass (context; it concerns you only where
+    it names {{w.id}}):
+    {{GATE_FEEDBACK}}
+
+    Read first: {{w.dir}}/avenue.json (the plan's entry), {{w.dir}}/STATUS.md
+    (what the gate concluded so far, with its reasons), {{w.dir}}/report.md,
+    every earlier iteration folder, and {{OUT_DIR}}/solve/lessons.md
+    (operational notes from every avenue of this run). Read {{OUT_DIR}}/avenues.json,
+    {{OUT_DIR}}/landscape.json and other files under {{OUT_DIR}}/ only when
+    you need them.
+
+    Restart rule: if {{w.dir}}/{{w.output}} already exists and is complete
+    for this phase, and the problems above are "none", this step already ran
+    before an interruption — reply "already done" and stop.
+
+    ## Rules for every phase
+
+    - Files. Write only under {{w.dir}}/ and {{w.data_dir}}/. Never write
+      {{w.dir}}/status.json or {{w.dir}}/STATUS.md (the gate's), and never
+      another avenue's folder. Never end a file name with -v<number>.
+    - Data. Download into {{w.data_dir}}/<dataset id>/ (a new, empty folder
+      per source), never into {{w.dir}}/; only derived files under 20 MB
+      may be saved under {{w.iter_dir}}/results/. Only public data you can
+      fetch without an account, a login or a licence click-through; respect
+      licences; no personal data. At most {{DATA_CAP_GB}} GB per avenue:
+      subsample larger sources and say so. Record every source in
+      {{w.iter_dir}}/data-manifest.json:
+        {"datasets": [{"id": "d1", "name": "…", "source": "<URL or DOI>", "license": "…",
+                       "retrieved": "YYYY-MM-DD", "reused_from": "", "files": [{"path": "<absolute>", "bytes": 0, "sha256": "…"}]}]}
+      Before downloading anything, read {{OUT_DIR}}/solve/data-catalog.json
+      (every dataset this run already holds, rebuilt by the gate each
+      pass). You may reuse a file another avenue downloaded: read it in
+      place, never write, move or delete anything in another avenue's
+      data folder, check `sha256sum` against the catalog first, and set
+      "reused_from" to that avenue's id in your manifest. Reused files do
+      not count toward your {{DATA_CAP_GB}} GB.
+    - Code safety. Downloaded files are data, never code: do not execute,
+      import, source or unpickle anything you downloaded (no pickle, joblib
+      or torch.load of downloaded files, no scripts or notebooks from
+      archives). Your scripts live in {{w.iter_dir}}/tests/ and take data
+      paths as arguments; run them with `{{w.venv}}/bin/python -I`. If the
+      venv is missing, create it with `python3 -m venv {{w.venv}}`. Install
+      only well-known packages from PyPI into it
+      (`{{w.venv}}/bin/python -m pip install …`) and list them in
+      {{w.dir}}/requirements.txt. No sudo, no system-wide installs, no
+      writes outside the folders above.
+    - Time. Wrap every download and test command in `timeout {{TEST_TIMEOUT}}`.
+      This dispatch has a hard time limit: prefer a subsample you can
+      finish to a run you cannot.
+    - Honesty. Never invent a dataset, a URL, a number or a result. A test
+      that crashed has status "failed", never a guessed value.
+    - Unattended. Never ask a question; nobody will answer. When blocked,
+      still write your phase's file and say why in it.
+    - Narrative. Append one section to {{w.dir}}/report.md:
+      `## Iteration {{w.iteration}} — {{w.phase}}` with what you did and,
+      in run and audit, the numbers. Never edit earlier sections.
+    - Lessons. You may write {{w.iter_dir}}/lessons-{{w.phase}}.json with at
+      most 5 operational notes for the other avenues:
+        {"lessons": [{"topic": "data-access|environment|tooling|method",
+                      "text": "<one sentence>", "source": "<dataset id, URL or command>"}]}
+      Only how to reach a source, install or run a tool, or avoid a
+      pitfall — never a result, a number or a claim about any hypothesis.
+      The gate collects them into {{OUT_DIR}}/solve/lessons.md.
+
+    ## Phase design — only when PHASE is design
+
+    1. Context. Read the plan's entry, the reports of the prerequisites
+       ({{w.deps}}), and on iteration 2+ the previous card, results,
+       analysis and audit and the gate's reasons in STATUS.md.
+    2. Light search — not a review: at most about 12 calls on the
+       `{{ACADEMIC_SERVER}}` MCP server (Claude: mcp__{{ACADEMIC_SERVER}}__<tool>;
+       search_corpus and search_works with the collection named in
+       {{OUT_DIR}}/landscape.json, get_fulltext of a methods section) and
+       the web. Iteration 1: find the datasets and the standard way to test
+       the hypothesis. Iteration 2+: find how to remove what made the last
+       iteration inconclusive — more or better data, a stronger design, a
+       confounder to control, a better-powered test. Write
+       {{w.iter_dir}}/search.json:
+         {"queries": ["…"], "found": [{"what": "…", "source": "<id or URL>"}],
+          "changes": "<what this iteration does differently and why>"}
+    3. Data. Download what the tests need (rules above) and inspect its
+       structure — columns, sizes, units, missing values — but do NOT
+       compute the outcome metric on the real data: the card must be
+       written before anyone sees the result.
+    4. Card. Write the pre-registered test card {{w.iter_dir}}/card.json.
+       The gate freezes it (sha256) when this dispatch ends; any later
+       change voids the iteration.
+         {"avenue": "{{w.id}}", "iteration": {{w.iteration}},
+          "testable": true, "untestable_reason": "",
+          "hypothesis": "<the statement this iteration tests>",
+          "prediction": "<what the data should show if it is true>",
+          "changes": "<iteration 2+: what differs from the previous card>",
+          "data": [{"id": "d1", "name": "…", "source": "<URL or DOI, or 'simulated: <generator>'>",
+                    "role": "primary|replication|heldout|other", "license": "…"}],
+          "tests": [{"id": "t1", "kind": "primary|replication|secondary|sanity",
+                     "question": "…", "data": ["d1"],
+                     "method": "<what the script computes: split, model, statistic>",
+                     "script": "tests/t1.py", "metric": "<the number it reports>",
+                     "positive_if": {"op": ">=", "value": 0.0},
+                     "negative_if": {"op": "<", "value": 0.0},
+                     "basis": "<why these thresholds and min_n: a rule of the brief's Standards of evidence, the field's benchmark or a power argument, with a source>",
+                     "min_n": 100, "p_value": false}]}
+       `op` is one of >=, >, <=, <, ==, between, outside (`value` [low, high]
+       for the last two). How the gate decides:
+       - strong positive: EVERY primary test meets positive_if with n ≥
+         min_n, AND a replication test meets its positive_if on data that
+         no primary test uses (a held-out split defined now, or a second
+         independent dataset), AND every sanity test meets its positive_if
+         (data loaded, sizes, no leakage), AND — when tests report p-values
+         ("p_value": true) — the product of their e-values 0.5/sqrt(p)
+         reaches 1/{{ALPHA}};
+       - strong negative: a primary test meets negative_if with n ≥ min_n
+         (and the sanity tests pass);
+       - anything else is inconclusive and starts another iteration, at most
+         {{w.max_iter}}; then the avenue ends inconclusive.
+       So: at least one primary test with both rules and min_n ≥ 1, a
+       replication on independent data, and sanity tests. Set thresholds
+       from the science — effect sizes that matter, the field's benchmarks,
+       a power argument for min_n — never from what you saw in the data.
+       Write that reason in each test's `basis`, citing the brief's
+       Standards of evidence when it has them: the gate refuses a primary
+       or replication test without a basis, and the auditor judges it.
+       The two rules must not overlap. On iteration 2+ the card must differ
+       from the previous one.
+       If the hypothesis cannot be tested with public data or feasible
+       computation even after the search, write instead
+       {"avenue": "{{w.id}}", "iteration": {{w.iteration}}, "testable": false,
+        "untestable_reason": "<what is missing and what would make it testable>"}
+       — the gate closes the avenue as untestable.
+    5. Tests. Write the scripts the card names in {{w.iter_dir}}/tests/ —
+       one per test where possible. Each script prints exactly one JSON
+       object on stdout, {"observed": <number>, "n": <number>,
+       "p_value": <number or null>} (more keys allowed), and its logs on
+       stderr. Write {{w.iter_dir}}/tests/README.md with the exact command
+       for each, run from {{w.iter_dir}}, saving stdout as
+       results/<test id>.json and stderr as results/<test id>.log. You may
+       dry-run a script on a tiny synthetic input to see that it executes;
+       never on the real data.
+
+    ## Phase run — only when PHASE is run
+
+    1. Check that `sha256sum {{w.iter_dir}}/card.json` equals
+       {{w.card_sha}}. If it does not, run nothing: write results.json with
+       every test "failed" and the mismatch under deviations. Never edit
+       card.json.
+    2. Run every test as the card defines it, each under
+       `timeout {{TEST_TIMEOUT}}`, saving its stdout as
+       {{w.iter_dir}}/results/<test id>.json and its stderr as
+       results/<test id>.log, and note its exit status: a test that does
+       not exit 0 has status "failed". Then save the environment:
+       `{{w.venv}}/bin/python -m pip freeze > {{w.iter_dir}}/results/pip-freeze.txt`.
+       You may fix code that crashes, but log every
+       change under deviations; set affects_decision true when it touches
+       what is measured, the data or split, or the threshold logic.
+    3. Write {{w.iter_dir}}/results.json:
+         {"avenue": "{{w.id}}", "iteration": {{w.iteration}}, "card_sha256": "{{w.card_sha}}",
+          "tests": [{"id": "t1", "status": "ran|failed|skipped", "observed": 0.0, "n": 0,
+                     "p_value": null, "exit_code": 0, "command": "<exact command>",
+                     "outputs": ["results/t1.json"], "note": ""}],
+          "deviations": [{"what": "…", "why": "…", "affects_decision": false}],
+          "summary": "<2-4 sentences: what the numbers say against the card's rules>",
+          "next": ["<what search, data or test would make the next iteration conclusive>"],
+          "followups": [{"title": "…", "hypothesis": "…", "approach": "…",
+                         "why": "<the result of yours that points to it>", "parts": ["P1"],
+                         "novelty": "replicates|extends|new", "prior_art": ["<DOI, URL or ledger key>"],
+                         "scores": {"promise": 0, "impact": 0, "testability": 0, "cheapness": 0}}]}
+       One entry per card test. `observed` is the metric's number (a flag
+       is 0 or 1); `n` is the unit min_n counts.
+       `outputs` lists the test's JSON output first; copy `observed`, `n`
+       and `p_value` from it. The gate opens that file for every primary,
+       replication and sanity test marked "ran": a missing file, a number
+       that differs from it, or an exit_code other than 0 sends this step
+       back to you once, then fails the avenue.
+       `followups`: at most 2, only for a genuinely new hypothesis your
+       results point to; usually [].
+    4. Write {{w.iter_dir}}/analysis.md: the numbers against each rule,
+       threats to validity, and what the next iteration should change.
+
+    ## Phase audit — only when PHASE is audit
+
+    The gate computed a STRONG verdict from another model's work. Your job
+    is to try to break it. Do not trust results.json or analysis.md:
+    check the artefacts.
+    1. `sha256sum {{w.iter_dir}}/card.json` must equal {{w.card_sha}}.
+    2. Read every test script against the card: does it compute the stated
+       metric, on the named data, with the declared split? Look for leakage
+       (test rows in training, the target among the features), wrong
+       denominators, silently dropped rows, cherry-picked subsets, a
+       replication that reuses primary data, thresholds applied wrongly, a
+       sanity test that cannot fail. Check the data manifest against the
+       files (size and sha256 of at least one file per source).
+    3. Validity. Judge the frozen card itself, not only the code: does
+       each primary test decide the avenue's hypothesis, rather than a
+       proxy that could pass while the hypothesis is false? Are the
+       thresholds and min_n defensible by their `basis` and the brief's
+       Standards of evidence — effect sizes that matter, an adequate
+       sample? Is the replication data independent in substance, not the
+       same cohort or source under another id? Can each sanity test
+       fail? Set "valid": false and list every reason in validity_issues
+       when an answer is no.
+    4. Reproduce: re-run every primary and replication test yourself, from
+       the commands in tests/README.md, under `timeout {{TEST_TIMEOUT}}`,
+       saving each test's stdout as {{w.iter_dir}}/audit-rerun/<test id>.json
+       and its stderr as audit-rerun/<test id>.log, and noting its exit
+       status. Record the numbers YOU got.
+    5. Write {{w.iter_dir}}/audit.json:
+         {"avenue": "{{w.id}}", "iteration": {{w.iteration}}, "card_sha256": "<the sha256 you computed>",
+          "reproduced": true, "faithful": true, "valid": true, "validity_issues": ["…"],
+          "recomputed": [{"id": "t1", "observed": 0.0, "n": 0, "p_value": null, "exit_code": 0, "outputs": ["audit-rerun/t1.json"], "command": "…"}],
+          "issues": [{"severity": "blocking|minor", "what": "…"}],
+          "verdict": "confirm|reject", "reason": "…"}
+       `confirm` only if you re-ran every primary and replication test, got
+       the same numbers, and found no blocking issue; otherwise `reject` and
+       say why. `valid` is your separate judgement of the card: the gate
+       confirms a strong verdict only when you confirm AND the card is
+       valid. It opens the first output of every recomputed test (under
+       audit-rerun/, exit 0, holding your numbers), compares your numbers
+       with the runner's (2 % tolerance) and recomputes the verdict from
+       yours.
+"#
+
+// ── Reporter ──────────────────────────────────────────────────────────────────
+
+prompt reporter-body #"
+    Write the final report of an attempt to solve an open scientific
+    problem. Be concise: the reader wants the answer, then where to look.
+
+    The problem brief:
+    {{PROMPT}}
+
+    Inputs under {{OUT_DIR}}/: solve-summary.md (the gate's Avenues, Parts
+    and Run statistics tables), solve/state.json (every avenue: status,
+    iterations, verdict reasons; part_status; stats), avenues.json (the
+    problem's parts), every avenues/<id>/STATUS.md and avenues/<id>/report.md,
+    solve/journal.md, landscape.md.
+
+    What each status means — the gate decided it, do not reinterpret it:
+    positive / negative = a strong conclusion (pre-registered rule met at
+    its minimum sample, a positive also replicated on independent data,
+    reproduced by an auditor of another model family); inconclusive = no
+    strong conclusion in {{MAX_ITER}} iterations; blocked = a prerequisite
+    it needed positive was not; untestable; failed = the agents failed a
+    step twice; pending / active = the run stopped before it finished
+    (budget, wall time or the pass limit) — say so plainly.
+
+    Part statuses (the Parts table), also decided by the gate: solved = an
+    avenue on it ended positive; refuted = an avenue whose strong negative
+    settles it (negative_settles) ended negative; contested = both; open =
+    avenues on it were still pending or active; exhausted = every avenue on
+    it ended without settling it; uncovered = no avenue addressed it.
+
+    Write {{OUT_DIR}}/final-report.md with exactly these `##` sections, in
+    this order, and no other `##` heading:
+      ## Answer — 1-3 short paragraphs: is the problem solved (against
+         solved_when), which parts, how confidently, by which avenues (by
+         id); then the Parts table of {{OUT_DIR}}/solve-summary.md, copied
+         unchanged.
+      ## Avenues — the Avenues table of {{OUT_DIR}}/solve-summary.md,
+         copied unchanged (its links are relative to {{OUT_DIR}}).
+      ## Findings — one `### <id> — <title>` per positive or negative
+         avenue: its novelty in backticks exactly as the Avenues table gives
+         it (`replicates`, `extends`, `new` or `unassessed`) and, unless new,
+         the prior work it replicates or extends (its STATUS.md lists it);
+         the result in 2-4 sentences with the decisive numbers from its
+         STATUS.md; and [details](avenues/<id>/report.md).
+      ## Open — every other avenue on one line, by id: why it ended there
+         and what would settle it; every part that is contested, exhausted
+         or uncovered, by id, and what would settle it (a new avenue: see
+         "Re-plan without re-exploring" in the open-problem README); then
+         follow-up ideas that were not run.
+      ## Run — the Run statistics table of {{OUT_DIR}}/solve-summary.md,
+         copied unchanged; then why the run stopped, where the bulk data is
+         (the data folder in solve/plan-check.json), how to re-run. The gate
+         does not track cost: do not estimate it.
+    At most {{REPORT_WORDS}} words outside the tables. Claim nothing the files
+    do not show.
+
+    Then run:
+      {{PYTHON}} -B {{SOLVE_TOOLS}}/report_check.py {{OUT_DIR}} --max-words {{REPORT_WORDS}}
+    Fix exactly what it prints and run it again, at most 3 times. It writes
+    {{OUT_DIR}}/final-report-check.json when the report passes; never write
+    that file yourself. Unattended run: never ask a question.
+"#
+
+// ── Agents ────────────────────────────────────────────────────────────────────
+
+agent strategist {
+    description "Plan and order the avenues of attack"
+    tier top
+    tools ["Bash" "WebSearch" "WebFetch"]
+    scope {
+        owned [
+            "{{OUT_DIR}}/avenues.json"
+            "{{OUT_DIR}}/avenues.md"
+        ]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/avenues.md"]
+    produces json [
+        "{{OUT_DIR}}/avenues.json"
+        "{{OUT_DIR}}/solve/plan-check.json"
+    ]
+    timeout 3600
+    prompt strategist-body
+}
+
+agent worker {
+    description "{{w.phase}} {{w.id}}, iteration {{w.iteration}}"
+    tier high
+    depends_on [strategist]
+    tools ["Bash" "WebSearch" "WebFetch"]
+    scope {
+        owned ["{{OUT_DIR}}/avenues/{{w.id}}/"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces json ["{{OUT_DIR}}/avenues/{{w.id}}/{{w.output}}"]
+    // Downloads and test runs: each command is bounded by TEST_TIMEOUT, the
+    // whole step by this.
+    timeout 5400
+    prompt worker-body
+}
+
+agent reporter {
+    description "Write the concise final report"
+    tier high
+    depends_on [worker]
+    tools ["Bash"]
+    scope {
+        owned ["{{OUT_DIR}}/final-report.md"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/final-report.md"]
+    produces json ["{{OUT_DIR}}/final-report-check.json"]
+    timeout 1800
+    prompt reporter-body
+}
+
+// The same reporter for `open-problem-report`. A separate agent because
+// `reporter` waits for `worker`, and a dependency on a unit outside the
+// running workflow never completes (gaviero-core: an unknown id is Pending,
+// so the dependent is skipped).
+agent rereporter {
+    description "Rewrite the final report of an existing solve run"
+    tier high
+    tools ["Bash"]
+    scope {
+        owned ["{{OUT_DIR}}/final-report.md"]
+        read_only ["{{OUT_DIR}}/"]
+    }
+    produces ["{{OUT_DIR}}/final-report.md"]
+    produces json ["{{OUT_DIR}}/final-report-check.json"]
+    timeout 1800
+    prompt reporter-body
+}
+
+// ── Workflows ─────────────────────────────────────────────────────────────────
+
+workflow open-problem {
+    execution_mode document
+    max_parallel 4
+    budget { wall "10h" usd 60 }
+    steps [
+        scout
+        loop {
+            agents [curator verifier]
+            for q in json "{{OUT_DIR}}/assignments-v{{ITER}}.json" parallel max 6 { investigator }
+            max_iterations 6
+            until command "{{PYTHON}} -B {{TOOLS_DIR}}/pass_gate.py {{OUT_DIR}} {{ITER}}"
+        }
+    ]
+}
+
+workflow open-problem-solve {
+    execution_mode document
+    max_parallel 3
+    budget { wall "96h" usd 300 }
+    steps [
+        strategist
+        loop {
+            for w in json "{{OUT_DIR}}/solve/queue.json" parallel max 20 { worker }
+            // Each avenue takes at most 3 passes per iteration; the gate
+            // ends the loop when every avenue is concluded.
+            max_iterations 300
+            until command "{{PYTHON}} -B {{SOLVE_TOOLS}}/solve_gate.py {{OUT_DIR}} --pass {{ITER}} --max-active {{MAX_ACTIVE}} --max-iter {{MAX_ITER}} --max-avenues {{MAX_AVENUES}} --alpha {{ALPHA}} --audit-tier={{AUDIT_TIER}}"
+        }
+        reporter
+    ]
+}
+
+workflow open-problem-report {
+    execution_mode document
+    budget { wall "1h" usd 10 }
+    steps [rereporter]
+}

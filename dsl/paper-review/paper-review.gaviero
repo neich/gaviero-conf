@@ -114,7 +114,7 @@ vars {
     PAPER           file                // the paper under review: PDF, .md or .tex (required)
     PAPER_ID        ""                  // optional DOI or arXiv id of the paper
     OUT_DIR         "review"
-    ACADEMIC_SERVER "academic-mc"
+    ACADEMIC_SERVER "academic-mcp"
     COLLECTION      ""                  // empty = intake picks review-<slug>
     MAX_CLAIMS      "8"
     CROSS_TIER      "medium"
