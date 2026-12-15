@@ -21,7 +21,7 @@ import findings_sidecar  # noqa: E402
 SCHEMA = Path(
     os.environ.get(
         "FINDINGS_V1_SCHEMA",
-        "C:/Users/natxm/Dropbox/work/git/research/academic-mcp/schemas/findings-v1.schema.json",
+        "/home/natx/Dropbox/work/git/research/academic-mcp/schemas/findings-v1.schema.json",
     )
 )
 
