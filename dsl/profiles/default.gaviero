@@ -34,7 +34,7 @@ client gemini-high { model "agy:gemini-4-neon-high" privacy public }
 client gemini-top { model "agy:gemini-4-neon-xhigh" privacy public }
 
 tier low           haiku-max
-tier medium        opus-med
+tier medium        sonnet
 tier high          opus
 tier top           opus-xhigh
 
