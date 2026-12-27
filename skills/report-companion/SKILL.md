@@ -289,7 +289,7 @@ this section. If a producer changes its layout, update its profile here too.
    > Profile: `<profile>`.
    >
    > <either paste verbatim, or name this file's absolute path
-   > (`$GAVIERO_ROOT/.gaviero/skills/report-companion/SKILL.md`, expanded)
+   > (`${GAVIERO_ROOT}/.gaviero/skills/report-companion/SKILL.md`, expanded)
    > and tell it to read and follow exactly: the profile's block from
    > **Source profiles**, and the sections **Reader**, **Writing rules**,
    > **Background links** and **Companion template**. Tell it to ignore

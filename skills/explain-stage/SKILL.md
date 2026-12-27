@@ -12,10 +12,10 @@ Deterministic parts (step plan, file snapshot, page assembly, navigation, captio
 This skill's files live in the global skills folder, not in the current project, so relative paths like `scripts/…` do not resolve. Always run the script by its absolute path:
 
 ```
-python "$GAVIERO_ROOT/.gaviero/skills/explain-stage/scripts/explainer.py" <command> …
+python "${GAVIERO_ROOT}/.gaviero/skills/explain-stage/scripts/explainer.py" <command> …
 ```
 
-Below, `explainer.py` means that full command. If `$GAVIERO_ROOT` is unset, tell the user and stop; do not search the disk for the script.
+Below, `explainer.py` means that full command. If `${GAVIERO_ROOT}` is unset, tell the user and stop; do not search the disk for the script.
 
 ## Input: the brief
 

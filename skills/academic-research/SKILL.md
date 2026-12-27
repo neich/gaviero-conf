@@ -1,8 +1,8 @@
 ---
 name: academic-research
-description: Academic literature research built on the `academic` MCP server (OpenAlex + Semantic Scholar + Europe PMC search, GROBID full text, citation graph, retraction checks, Consensus evidence). It measures search recall against a benchmark set, screens with two passes that lean towards inclusion, snowballs citations backward then forward, writes only from extracted quotes, and checks every claim against its cited passage. It writes to research/<slug>/ with sequential versions (<slug>-v1.md, <slug>-v2.md, …); each version has the scholarly review plus a full evidence table, a reproducible search log and a BibTeX file (a plain-language explanation is a separate step, run only when the user asks for it with /research-companion). Use it for questions about what the research literature says (literature reviews, state of the art, "what does the evidence say", systematic-style scoping, finding seminal and recent papers, checking whether a finding has held up). Use /deep-research instead for questions that are mainly about the web, products or news. Depth tiers are quick / standard (default) / deep, tunable with key=value overrides. Invoke reliably with /academic-research [tier:] [key=value ...] <question>.
+description: Academic literature research built on the `academic-mcp` MCP server (OpenAlex + Semantic Scholar + Europe PMC search, GROBID full text, citation graph, retraction checks, Consensus evidence). It measures search recall against a benchmark set, screens with two passes that lean towards inclusion, snowballs citations backward then forward, writes only from extracted quotes, and checks every claim against its cited passage. It writes to research/<slug>/ with sequential versions (<slug>-v1.md, <slug>-v2.md, …); each version has the scholarly review plus a full evidence table, a reproducible search log and a BibTeX file (a plain-language explanation is a separate step, run only when the user asks for it with /research-companion). Use it for questions about what the research literature says (literature reviews, state of the art, "what does the evidence say", systematic-style scoping, finding seminal and recent papers, checking whether a finding has held up). Use /deep-research instead for questions that are mainly about the web, products or news. Depth tiers are quick / standard (default) / deep, tunable with key=value overrides. Invoke reliably with /academic-research [tier:] [key=value ...] <question>.
 argument-hint: "[quick:|deep:] [subq=N searches=N reads=N waves=N triangulate=N agents=N hops=N bench=N since=YYYY evidence=N review=0|1] <research question>"
-allowed-tools: Task, Write, Read, WebFetch, WebSearch, mcp__academic__*
+allowed-tools: Task, Write, Read, WebFetch, WebSearch, mcp__academic-mcp__*
 ---
 
 # Academic Research
@@ -12,7 +12,7 @@ reproducible literature review:
 scope → benchmark → search → screen → read & extract quotes → snowball →
 appraise → outline → draft → verify claims → write a cited review to disk.
 
-The **`academic` MCP server (`mcp__academic__*`) is the primary and normal
+The **`academic-mcp` MCP server (`mcp__academic-mcp__*`) is the primary and normal
 source** for every step. Use WebSearch/WebFetch only as a fallback (see
 Fallbacks), and say in the report whenever you did.
 
@@ -98,7 +98,7 @@ gathered **in this run**.
 - **Calibrated, not hedged.** State established findings plainly. Report
   gaps, conflicts, null results and dead ends as such.
 
-## The `academic` server — tools by role
+## The `academic-mcp` server — tools by role
 
 | Role | Tools | Notes |
 |---|---|---|
@@ -274,7 +274,7 @@ collections.
    Each prompt is its sub-question, its eligibility criteria, its search
    strings and its benchmark papers (with IDs), plus:
 
-   > "Use the `academic` MCP server (`mcp__academic__*`) as your source. Use
+   > "Use the `academic-mcp` MCP server (`mcp__academic-mcp__*`) as your source. Use
    > collection `<collection>` for all ingestion, and don't touch any other
    > collection. Steps:
    > (1) `search_corpus` first.
@@ -364,8 +364,8 @@ collections.
      The verifier prompt:
 
      > "For each (claim, paper, anchor) triple, re-fetch the passage yourself
-     > with `mcp__academic__search_corpus` (collection `<collection>`) or
-     > `mcp__academic__get_fulltext` (section from the anchor). Don't rely on
+     > with `mcp__academic-mcp__search_corpus` (collection `<collection>`) or
+     > `mcp__academic-mcp__get_fulltext` (section from the anchor). Don't rely on
      > any quote you were given. Return one verdict per triple:
      > `supported` / `partial` (states only part, or a weaker version) /
      > `unsupported` / `contradicted` / `not-checkable` (text unavailable),
@@ -555,7 +555,7 @@ Template rules:
 
 ## Fallbacks
 
-- **The `academic` server is missing or down** (no `mcp__academic__*` tools,
+- **The `academic-mcp` server is missing or down** (no `mcp__academic-mcp__*` tools,
   or `server_status` fails): say so. Then either stop and ask the user, or,
   if they agree, continue with `/deep-research`.
 - **Full text not ingestible but load-bearing:** use WebFetch on the
