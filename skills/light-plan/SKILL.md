@@ -18,6 +18,8 @@ These apply in every section below.
 
 ## 1. Check the fit
 
+**Simplest first.** Choose the smallest change that meets the goal. Reuse existing code, patterns and tools; add no new dependencies, abstractions, config or files unless the goal needs them. Use the fewest steps that keep every step verifiable.
+
 Read the code involved first, then choose:
 
 - **Too small** (one obvious change, no dependent steps): skip the plan and just do it. No plan and no output folder; the evidence rules still apply, and temporary files still go to scratch.
@@ -45,6 +47,7 @@ Write the plan to `<root>/plans/<plan-slug>/<plan-slug>-v<N>.md` and its decisio
 
 Written by: light-plan
 Output: plans/<plan-slug>/<plan-slug>-v<N>/
+Request (verbatim): "<the user's words, with any earlier message they refer to; if long, save them as `request.md` in the output folder and give the path>"
 Files to read first: <paths>
 Evidence: <verified facts the plan relies on, each with path:line or command output>
 Decisions: <one line per choice: `D<n>: <choice>`, `[auto]` when nobody confirmed it; details in `decisions.md`>
@@ -69,6 +72,7 @@ Self-check: <command + expected result, test, or concrete observable>
 ### 2. ...
 
 ## Final check
+- [ ] Request covered: list the requirements in `Request (verbatim)` before re-reading the steps, then show that each is met, unless the user dropped or changed it (a `Decided by: user` entry in `decisions.md`)
 - [ ] <mechanical criterion + how to check>
 - [ ] Falsification: <the input, edge case, or negative test most likely to break the change>
 - [ ] Full test/build command for the touched code: <command>
@@ -105,7 +109,7 @@ Before reporting, strike or flag any sentence you can't defend by pointing at so
 
 Then set the status, write `<output folder>/report.md`, and give the same report to the user: what changed, the final check results with the evidence, anything not run or still only assumed, and the decisions they should review (`auto` and `executor` entries).
 
-<!-- plan-conventions v1: keep identical in gated-plan, gated-plan-strict, gated-run, gated-batch, light-plan and execute-plan; change all six together. -->
+<!-- plan-conventions v2: keep identical in gated-plan, gated-plan-strict, gated-run, gated-batch, light-plan and execute-plan; change all six together. -->
 ## Plan conventions
 
 Shared by gated-plan, gated-plan-strict, gated-run, gated-batch, light-plan and execute-plan. The rest of each skill adds to these rules and says so where it departs from them.
@@ -124,7 +128,7 @@ Shared by gated-plan, gated-plan-strict, gated-run, gated-batch, light-plan and 
 
 Deliverables the plan gives a destination (code, docs, data) go there. A new version's folder stands alone: its `log.md` opens with what it carries over (finished milestones or tasks, their files and hashes, and the previous folder's path), and its decision records start as copies of the previous version's.
 
-**Scratch.** Temporary files that are not documentation and can be deleted without losing the result (repro scripts, build and test output, downloads, clones, experiments) go in `<scratch>/plans/<plan-slug>-v<N>/` (without a plan, in `<scratch>/`), never in `<root>`, `/tmp` or the home folder. `<scratch>` is the first folder of the session's `<scratch_folders>` list, which gaviero builds from its `agent.permissions.scratchFolders` setting (`TMPDIR` points into it). Without that list, take the setting from the first of `<root>/.gaviero/settings.json`, the workspace's `.gaviero/settings.json` and `$GAVIERO_ROOT/.gaviero/settings.json` that sets it, printing only that key, never the rest of these files, which hold secrets: `python -c "import json,sys;print(json.load(open(sys.argv[1])).get('agent',{}).get('permissions',{}).get('scratchFolders'))" <settings.json>`. Resolve `~` to the home folder and a relative entry against the folder holding that `.gaviero/`. If none sets it, ask once while planning and record the answer as a decision entry; in an unattended run, a step that needs temporary files is a hard block. A script or input needed to reproduce a kept result is documentation: it belongs in the output folder. No git worktrees, in scratch or anywhere.
+**Scratch.** Temporary files that are not documentation and can be deleted without losing the result (repro scripts, build and test output, downloads, clones, experiments) go in `<scratch>/plans/<plan-slug>-v<N>/` (without a plan, in `<scratch>/`), never in `<root>`, `/tmp` or the home folder. `<scratch>` is the first folder of the session's `<scratch_folders>` list, which gaviero builds from its `agent.permissions.scratchFolders` setting (`TMPDIR` points into it). Without that list, take the setting from the first of `<root>/.gaviero/settings.json`, the workspace's `.gaviero/settings.json` and `${GAVIERO_ROOT}/.gaviero/settings.json` that sets it, printing only that key, never the rest of these files, which hold secrets: `python -c "import json,sys;print(json.load(open(sys.argv[1])).get('agent',{}).get('permissions',{}).get('scratchFolders'))" <settings.json>`. Resolve `~` to the home folder and a relative entry against the folder holding that `.gaviero/`. If none sets it, ask once while planning and record the answer as a decision entry; in an unattended run, a step that needs temporary files is a hard block. A script or input needed to reproduce a kept result is documentation: it belongs in the output folder. No git worktrees, in scratch or anywhere.
 
 **Decision entries.** Each entry in a decision record:
 
@@ -149,15 +153,16 @@ Confirm by: <`auto` only: what would confirm the choice>
 - the plan contradicts itself or the codebase in a way that isn't a typo, and fixing it means a redesign;
 - the next action is destructive or irreversible and the plan doesn't authorize it: deleting data or files, migrations on shared systems, deploys, sending messages, publishing, payments;
 - continuing would change scope, touch a non-goal, or make a budget or priority call that belongs to the user;
+- a check would pass only by loosening, skipping or special-casing it (a test, expected value, threshold or suppression) and the plan doesn't call for that, even if the check looks wrong: log why. Adding a check, or fixing a typo or renamed path in its command, is not loosening;
 - a pinned dependency can't be used, or would need upgrading or swapping.
 
 Anything a plan's `## Hard stops` covers is never a deviation. Never reorder steps or tasks to work around a block.
 
 **Independent gates.** A gate is evaluated by a fresh agent, given only the plan path, the gate name and read access to the working directory, never the executor's transcript or reasoning, and told:
 
-> Evaluate `<gate>` in `<plan path>`. Re-run every check yourself and trust no claim in `<output folder>`. Do not modify files or run git write commands; put any temporary file in `<scratch>/plans/<plan-slug>-v<N>/`. Return PASS or FAIL per criterion with the command output or `path:line` behind it, mark anything you could not check as NOT RUN, and end with an overall PASS or FAIL.
+> Evaluate `<gate>` in `<plan path>`. Re-run every check yourself and trust no claim in `<output folder>`. Do not modify files or run git write commands; put any temporary file in `<scratch>/plans/<plan-slug>-v<N>/`. Return PASS or FAIL per criterion with the command output or `path:line` behind it, mark anything you could not check as NOT RUN, and end with an overall PASS or FAIL. Overall PASS needs every criterion to PASS: NOT RUN is not a PASS, and a skipped suite or a run where no test matched is NOT RUN. Compare every changed test, expected value and threshold with the plan (read-only `git diff` in a git repo): one loosened without the plan calling for it is a FAIL.
 
-Save each report as `gates/<gate-file>-<attempt>.md` and log the verdict. With no way to spawn a fresh agent, a gate may be self-evaluated only if the plan's `Gates:` line records that the user accepted it: evaluate from a fresh re-read of the plan and the files only, and log it as `self-evaluated`. Otherwise the run is `Blocked at <gate>`.
+Save each report as `gates/<gate-file>-<attempt>.md` and log the verdict. If only NOT RUN criteria prevent a PASS, make them runnable and re-submit; if you can't, it is a hard block (`Blocked at <gate>`). With no way to spawn a fresh agent, a gate may be self-evaluated only if the plan's `Gates:` line records that the user accepted it: evaluate from a fresh re-read of the plan and the files only, and log it as `self-evaluated`. Otherwise the run is `Blocked at <gate>`.
 
 **Checkpoints.** On each gate PASS, log a checkpoint: the gate, its report's path, and each file changed since the last checkpoint with its content hash (`sha256sum`, or `Get-FileHash` on Windows), leaving out everything under `<root>/plans/<plan-slug>/`. Whenever a later step changes a file that already has a logged hash, log its new hash right after. On resume, every logged file must still have its latest logged hash; if any differs, set `Status: Blocked at resume check (was: <previous status>)`, list the files and stop. The user clears it by logging the current hashes as accepted; the run then resumes from the `was` status.
 
