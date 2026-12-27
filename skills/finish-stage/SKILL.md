@@ -12,10 +12,10 @@ You are ending a stage whose results will later be turned into an explainer by s
 This skill's files live in the global skills folder, not in the current project, so relative paths like `scripts/…` do not resolve. Always run the script by its absolute path:
 
 ```
-python "$GAVIERO_ROOT/.gaviero/skills/finish-stage/scripts/finish_stage.py" <args>
+python "${GAVIERO_ROOT}/.gaviero/skills/finish-stage/scripts/finish_stage.py" <args>
 ```
 
-Below, `finish_stage.py` means that full command. If `$GAVIERO_ROOT` is unset, tell the user and stop; do not search the disk for the script.
+Below, `finish_stage.py` means that full command. If `${GAVIERO_ROOT}` is unset, tell the user and stop; do not search the disk for the script.
 
 ## Input: the brief
 
@@ -52,7 +52,7 @@ Keep the manifest small; it is a table of contents for the data, not a copy of i
 ## Validate, then finish
 
 ```
-python "$GAVIERO_ROOT/.gaviero/skills/finish-stage/scripts/finish_stage.py" <stage-dir>
+python "${GAVIERO_ROOT}/.gaviero/skills/finish-stage/scripts/finish_stage.py" <stage-dir>
 ```
 
 It checks the report headings, the manifest against the schema, that every metric source exists and contains the stated value, that every referenced file and id resolves, and that every artifact file exists. Fix every `FAIL`; the stage is not finished until it prints `PASS`. Report the stage dir and the highlights list back to the user.
