@@ -2,7 +2,7 @@
 name: deep-research
 description: Agentic multi-source research (web + every configured scholarly MCP server — arXiv, Semantic Scholar, PubMed, Consensus, …) producing a citation-rich markdown report, including paper full text and citation-graph relationships, plus a structured findings sidecar recorded in the academic server's research store — the CLI equivalent of ticking claude.ai's Research box. Use for any request to research, investigate, deep-dive, review the literature or state of the art, compare options across many sources, or produce a sourced report — even if the word "research" never appears. Depth tiers quick / standard (default) / deep, tunable with key=value overrides. Reliable invocation is /deep-research [tier:] [key=value ...] <question>.
 argument-hint: "[quick:|deep:] [subq=N searches=N fetches=N waves=N triangulate=N agents=N hops=N] <research question>"
-allowed-tools: WebSearch, WebFetch, Task, Write, Edit, Read, mcp__academic__record_research, mcp__context7__*, mcp__claude_ai_Arxiv_org__*, mcp__claude_ai_Semantic_Scholar__*, mcp__claude_ai_PubMed__*, mcp__claude_ai_Consensus__*, mcp__claude_ai_alphaXiv__*
+allowed-tools: WebSearch, WebFetch, Task, Write, Edit, Read, mcp__academic-mcp__record_research, mcp__context7__*, mcp__claude_ai_Arxiv_org__*, mcp__claude_ai_Semantic_Scholar__*, mcp__claude_ai_PubMed__*, mcp__claude_ai_Consensus__*, mcp__claude_ai_alphaXiv__*
 ---
 
 # Deep Research
@@ -273,7 +273,7 @@ How to use them:
    not say and leaves out nothing the report labels.
 
 8. **Record.** If a `record_research` tool is in your tool list (the
-   academic server: `mcp__academic__record_research`), call it with
+   academic server: `mcp__academic-mcp__record_research`), call it with
    `{"kind": "findings", "path": "<absolute path of the sidecar>"}`. The
    server reads the file itself, so the path must be absolute. Do not pass
    `collection` unless the user asked for it: it queues full-text

@@ -72,7 +72,7 @@ what you have to these roles:
 | **Orient** | gaviero `repo_outline`, `memory_search`; Glob for the source set; `git log` on the doc folders |
 | **Read sources** | Read (text, markdown, PDFs with `pages`, notebooks, images); Bash with `pandoc`/`pdftotext` for `.docx`/`.odt`/`.html` if installed; `node_doc` for code-as-source |
 | **Library / product docs** | context7 `resolve-library-id` → `query-docs`; installed source |
-| **Outside world** | WebFetch (the primary page, never just a snippet), WebSearch to find it; scholarly MCP servers (`academic`, `consensus`) for papers |
+| **Outside world** | WebFetch (the primary page, never just a snippet), WebSearch to find it; scholarly MCP servers (`academic-mcp`, `consensus`) for papers |
 | **Parallelism** | `Agent`/`Task` subagents; otherwise many independent Read calls in one message |
 | **Write** | Write, Edit — by you only |
 
